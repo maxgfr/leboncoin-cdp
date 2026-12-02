@@ -856,6 +856,8 @@ __export(config_exports, {
   createWrapperDataDir: () => createWrapperDataDir,
   detectBrowserPath: () => detectBrowserPath,
   detectUserDataDir: () => detectUserDataDir,
+  ensurePrivateDir: () => ensurePrivateDir,
+  ensureScraperHome: () => ensureScraperHome,
   ensureUserDataDir: () => ensureUserDataDir,
   getAuthStatePath: () => getAuthStatePath,
   getBrowserAppName: () => getBrowserAppName,
@@ -989,6 +991,19 @@ function detectUserDataDir(chromePath) {
 function getScraperHome() {
   return process.env.LBC_SCRAPER_HOME || path5.join(os2.homedir(), ".lbc-scraper");
 }
+function ensurePrivateDir(dir) {
+  fs2.mkdirSync(dir, { recursive: true, mode: 448 });
+  if (process.platform !== "win32") {
+    try {
+      fs2.chmodSync(dir, 448);
+    } catch {
+    }
+  }
+  return dir;
+}
+function ensureScraperHome() {
+  return ensurePrivateDir(getScraperHome());
+}
 function browserKey(chromePath) {
   const p = chromePath.toLowerCase();
   if (p.includes("brave")) return "brave";
@@ -1021,19 +1036,20 @@ function loadBrowserChoice() {
   }
 }
 function saveBrowserChoice(chromePath) {
-  fs2.mkdirSync(getScraperHome(), { recursive: true });
+  ensureScraperHome();
   fs2.writeFileSync(getBrowserChoiceFile(), chromePath);
 }
 function getAuthStatePath() {
   return path5.join(getScraperHome(), "auth-state.png");
 }
 function createWrapperDataDir(realDir, key = "chrome", copy = false) {
-  const wrapper = path5.join(getScraperHome(), perBrowser("profile", key));
+  const wrapper = path5.join(ensureScraperHome(), perBrowser("profile", key));
   if (fs2.existsSync(path5.join(wrapper, "Default")) || fs2.existsSync(path5.join(wrapper, "Local State"))) {
+    ensurePrivateDir(wrapper);
     console.log(`\u2713 Reusing scraper profile at ${wrapper}`);
     return wrapper;
   }
-  fs2.mkdirSync(wrapper, { recursive: true });
+  ensurePrivateDir(wrapper);
   if (copy && fs2.existsSync(realDir)) {
     try {
       console.warn(COPY_PROFILE_WARNING);
@@ -1064,7 +1080,7 @@ function resetScraperProfile(key = currentKey()) {
   }
 }
 function saveCdpPort(port) {
-  fs2.mkdirSync(getScraperHome(), { recursive: true });
+  ensureScraperHome();
   fs2.writeFileSync(getPortFile(), String(port));
 }
 function loadCdpPort() {
@@ -4999,15 +5015,18 @@ __export(browser_exports, {
   connectAndNavigate: () => connectAndNavigate,
   waitForPageReady: () => waitForPageReady
 });
-import { spawn, execSync } from "child_process";
+import { spawn, execFileSync } from "child_process";
 function randomHighPort() {
   return 3e4 + Math.floor(Math.random() * 2e4);
 }
 function isBrowserRunning() {
   try {
-    return execSync(`pgrep -f "${config.browser.chromePath}"`, {
-      encoding: "utf-8"
-    }).trim().length > 0;
+    return (
+      // argv form (no shell): the browser path is passed verbatim, never interpreted
+      execFileSync("pgrep", ["-f", config.browser.chromePath], {
+        encoding: "utf-8"
+      }).trim().length > 0
+    );
   } catch {
     return false;
   }
@@ -5119,6 +5138,9 @@ async function connectAndNavigate(targetUrl) {
     config.browser.chromePath,
     [
       `--remote-debugging-port=${newPort}`,
+      // Loopback only (Chrome's default; explicit so the CDP port is never exposed
+      // to the network). We only ever connect through http://127.0.0.1:<port>.
+      "--remote-debugging-address=127.0.0.1",
       `--user-data-dir=${userDataDir}`,
       "--no-first-run",
       "--no-default-browser-check",
@@ -7389,7 +7411,8 @@ async function runAuth(opts = {}, deps = {}) {
     }
     let outPath = opts.out;
     if (!outPath) {
-      const { getAuthStatePath: getAuthStatePath2 } = await Promise.resolve().then(() => (init_config(), config_exports));
+      const { getAuthStatePath: getAuthStatePath2, ensureScraperHome: ensureScraperHome2 } = await Promise.resolve().then(() => (init_config(), config_exports));
+      ensureScraperHome2();
       outPath = getAuthStatePath2();
     }
     mkdirSync2(path9.dirname(outPath), { recursive: true });
@@ -8479,8 +8502,8 @@ async function runDoctor(opts = {}, deps = {}) {
     report.ok = report.checks.every((c) => c.ok);
     let out = opts.out;
     if (!out) {
-      const { getScraperHome: getScraperHome2 } = await Promise.resolve().then(() => (init_config(), config_exports));
-      out = path12.join(getScraperHome2(), "doctor-report.json");
+      const { ensureScraperHome: ensureScraperHome2 } = await Promise.resolve().then(() => (init_config(), config_exports));
+      out = path12.join(ensureScraperHome2(), "doctor-report.json");
     }
     mkdirSync4(path12.dirname(out), { recursive: true });
     writeFileSync4(out, JSON.stringify(report, null, 2));

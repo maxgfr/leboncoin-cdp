@@ -203,8 +203,8 @@ export async function runDoctor(opts: DoctorOptions = {}, deps: Partial<DoctorDe
     report.ok = report.checks.every((c) => c.ok);
     let out = opts.out;
     if (!out) {
-      const { getScraperHome } = await import("./config");
-      out = path.join(getScraperHome(), "doctor-report.json");
+      const { ensureScraperHome } = await import("./config");
+      out = path.join(ensureScraperHome(), "doctor-report.json"); // owner-only (0700)
     }
     mkdirSync(path.dirname(out), { recursive: true });
     writeFileSync(out, JSON.stringify(report, null, 2));

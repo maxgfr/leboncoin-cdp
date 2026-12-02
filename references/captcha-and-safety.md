@@ -42,6 +42,9 @@ Never pass `--yes` on the user's behalf without an explicit request.
   therefore an explicit opt-in, `--copy-profile` (on `login` and every live command), which prints
   that warning; it only seeds a *new* profile. `--reset-profile` deletes and re-creates the
   profile (fresh, or copied with `--copy-profile`).
+- **Owner-only, local.** `~/.lbc-scraper` and each profile in it are created (or tightened) to
+  `0700`: they hold cookies and session tokens. Nothing in it is uploaded anywhere. The CDP port
+  listens on `127.0.0.1` only (`--remote-debugging-address=127.0.0.1`).
 
 ## Login / session
 

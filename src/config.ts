@@ -204,6 +204,29 @@ export function getScraperHome(): string {
   return process.env.LBC_SCRAPER_HOME || path.join(os.homedir(), ".lbc-scraper");
 }
 
+/**
+ * Create `dir` (and missing parents) owner-only (0700), and tighten it to 0700 if
+ * it already exists. The scraper home holds a browser profile (cookies, session
+ * tokens), so no other local user may read it. Best-effort on chmod: a directory
+ * the user does not own, or Windows (no POSIX modes), is left as is.
+ */
+export function ensurePrivateDir(dir: string): string {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // not ours to change — leave it
+    }
+  }
+  return dir;
+}
+
+/** The scraper home, created (or tightened) owner-only (0700). */
+export function ensureScraperHome(): string {
+  return ensurePrivateDir(getScraperHome());
+}
+
 /** Short key for a browser binary: chrome | brave | chromium | opera. */
 export function browserKey(chromePath: string): string {
   const p = chromePath.toLowerCase();
@@ -251,7 +274,7 @@ export function loadBrowserChoice(): string | null {
 
 /** Remember the browser binary for the next runs. */
 export function saveBrowserChoice(chromePath: string): void {
-  fs.mkdirSync(getScraperHome(), { recursive: true });
+  ensureScraperHome();
   fs.writeFileSync(getBrowserChoiceFile(), chromePath);
 }
 
@@ -309,16 +332,17 @@ export const COPY_PROFILE_WARNING =
  * Use --reset-profile to delete and re-create it.
  */
 export function createWrapperDataDir(realDir: string, key = "chrome", copy = false): string {
-  const wrapper = path.join(getScraperHome(), perBrowser("profile", key));
+  const wrapper = path.join(ensureScraperHome(), perBrowser("profile", key));
 
-  // If profile already exists → reuse it (fast path)
+  // If profile already exists → reuse it (fast path), tightened to owner-only
   if (fs.existsSync(path.join(wrapper, "Default")) || fs.existsSync(path.join(wrapper, "Local State"))) {
+    ensurePrivateDir(wrapper);
     console.log(`✓ Reusing scraper profile at ${wrapper}`);
     return wrapper;
   }
 
-  // First run (or after --reset-profile)
-  fs.mkdirSync(wrapper, { recursive: true });
+  // First run (or after --reset-profile): owner-only (0700), it will hold cookies
+  ensurePrivateDir(wrapper);
 
   if (copy && fs.existsSync(realDir)) {
     try {
@@ -359,7 +383,7 @@ export function resetScraperProfile(key = currentKey()): void {
 
 /** Persist the CDP debugging port so the next run can reconnect. */
 export function saveCdpPort(port: number): void {
-  fs.mkdirSync(getScraperHome(), { recursive: true });
+  ensureScraperHome();
   fs.writeFileSync(getPortFile(), String(port));
 }
 

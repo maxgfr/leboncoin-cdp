@@ -211,7 +211,8 @@ export async function runAuth(opts: AuthOptions = {}, deps: Partial<AuthDeps> = 
     if (!outPath) {
       // Defer the config import (it resolves the scraper browser/profile)
       // to the default path only — keeps unit tests free of that side effect.
-      const { getAuthStatePath } = await import("./config");
+      const { getAuthStatePath, ensureScraperHome } = await import("./config");
+      ensureScraperHome(); // owner-only (0700): it also holds the browser profile
       outPath = getAuthStatePath();
     }
     mkdirSync(path.dirname(outPath), { recursive: true });
