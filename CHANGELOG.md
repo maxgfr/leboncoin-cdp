@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.7.2](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.1...v1.7.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **security:** owner-only scraper home, loopback CDP, explicit consent and untrusted-data rules ([#296](https://github.com/maxgfr/leboncoin-cdp/issues/296)) ([5b57351](https://github.com/maxgfr/leboncoin-cdp/commit/5b573519a4fd1993e96011b97f906890f895139c))
+
 ## [1.7.1](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.0...v1.7.1) (2026-11-25)
 
 

@@ -8828,7 +8828,7 @@ function runList(annoncesDir, filterStatus) {
 init_validate();
 
 // src/types.ts
-var VERSION = "1.7.1";
+var VERSION = "1.7.2";
 
 // src/cli.ts
 var HELP = `leboncoin v${VERSION}
