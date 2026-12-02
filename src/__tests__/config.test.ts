@@ -4,6 +4,8 @@ import {
   getBrowserAppName,
   detectUserDataDir,
   createWrapperDataDir,
+  ensurePrivateDir,
+  ensureScraperHome,
   getBrowserPath,
   loadBrowserChoice,
   config,
@@ -220,5 +222,41 @@ describe("per-browser profiles (Brave support)", () => {
     expect(loadBrowserChoice()).toBeNull();
     saveBrowserChoice("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser");
     expect(loadBrowserChoice()).toContain("Brave");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("scraper home permissions (owner-only: it holds cookies)", () => {
+  const mode = (p: string) => fs.statSync(p).mode & 0o777;
+
+  test("ensureScraperHome creates the home 0700 and tightens an existing one", () => {
+    expect(mode(ensureScraperHome())).toBe(0o700);
+    fs.chmodSync(testHome, 0o755);
+    ensureScraperHome();
+    expect(mode(testHome)).toBe(0o700);
+  });
+
+  test("ensurePrivateDir creates missing parents and the leaf owner-only", () => {
+    const leaf = path.join(testHome, "a", "b");
+    ensurePrivateDir(leaf);
+    expect(mode(leaf)).toBe(0o700);
+    expect(mode(path.join(testHome, "a"))).toBe(0o700);
+    fs.rmSync(path.join(testHome, "a"), { recursive: true });
+  });
+
+  test("the scraper profile is 0700, fresh, copied or reused", () => {
+    resetScraperProfile();
+    const fresh = createWrapperDataDir("/nonexistent/path/1234");
+    expect(mode(fresh)).toBe(0o700);
+    fs.chmodSync(fresh, 0o755);
+    expect(mode(createWrapperDataDir("/nonexistent/path/1234"))).toBe(0o700);
+    fs.rmSync(fresh, { recursive: true });
+
+    const real = fs.mkdtempSync(path.join(os.tmpdir(), "lbc-real-"));
+    fs.chmodSync(real, 0o755);
+    fs.writeFileSync(path.join(real, "Local State"), "{}");
+    const copied = createWrapperDataDir(real, "chromium", true);
+    expect(mode(copied)).toBe(0o700);
+    fs.rmSync(copied, { recursive: true });
+    fs.rmSync(real, { recursive: true });
   });
 });

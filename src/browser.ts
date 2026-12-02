@@ -6,7 +6,7 @@
  * This means zero automation flags — the browser is indistinguishable from
  * a manually launched instance.
  */
-import { spawn, execSync } from "child_process";
+import { spawn, execFileSync } from "child_process";
 import { config, ensureUserDataDir, getBrowserAppName, saveCdpPort, loadCdpPort, clearCdpPort } from "./config";
 import { logger } from "./logger";
 import { delay } from "./utils";
@@ -28,7 +28,8 @@ function randomHighPort(): number {
 function isBrowserRunning(): boolean {
   try {
     return (
-      execSync(`pgrep -f "${config.browser.chromePath}"`, {
+      // argv form (no shell): the browser path is passed verbatim, never interpreted
+      execFileSync("pgrep", ["-f", config.browser.chromePath], {
         encoding: "utf-8",
       }).trim().length > 0
     );
@@ -198,6 +199,9 @@ export async function connectAndNavigate(targetUrl: string): Promise<CDPClient> 
     config.browser.chromePath,
     [
       `--remote-debugging-port=${newPort}`,
+      // Loopback only (Chrome's default; explicit so the CDP port is never exposed
+      // to the network). We only ever connect through http://127.0.0.1:<port>.
+      "--remote-debugging-address=127.0.0.1",
       `--user-data-dir=${userDataDir}`,
       "--no-first-run",
       "--no-default-browser-check",
