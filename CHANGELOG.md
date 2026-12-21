@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.7.3](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.2...v1.7.3) (2026-12-21)
+
+
+### Bug Fixes
+
+* **publish:** handle real-estate deposits and reject unfinished descriptions ([ccf251b](https://github.com/maxgfr/leboncoin-cdp/commit/ccf251b061b414227aa25314c5da8296df9d14e2))
+
 ## [1.7.2](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.1...v1.7.2) (2026-12-02)
 
 
