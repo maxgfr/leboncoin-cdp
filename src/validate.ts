@@ -24,7 +24,16 @@ export interface ValidationResult {
   warnings: ValidationIssue[];
 }
 
-const PLACEHOLDER_RE = /fill this in|décris ton article ici|lorem ipsum/i;
+const PLACEHOLDER_RE = /fill this in|décris ton article ici|lorem ipsum|\[\s*(?:[àa]\s+compl[ée]ter|todo|tbd)(?=\s|:|\]|$)/i;
+
+export function unfinishedDescription(body: string): boolean {
+  const text = body.trim().normalize("NFC");
+  return !text || text === PLACEHOLDER_BODY.trim() || PLACEHOLDER_RE.test(text);
+}
+
+export function requireFinishedDescription(a: Annonce): void {
+  if (unfinishedDescription(a.description)) throw new Error(`annonce "${a.slug}": description is empty or still contains a placeholder`);
+}
 
 // Heuristic Leboncoin limits (advisory — surfaced as warnings, not hard fails).
 const TITLE_MAX = 100;
@@ -78,7 +87,7 @@ export function validateAnnonce(dir: string): ValidationResult {
   }
 
   const body = a.description.trim();
-  if (!body || body === PLACEHOLDER_BODY.trim() || PLACEHOLDER_RE.test(body)) {
+  if (unfinishedDescription(body)) {
     issues.push({ field: "description", message: "description body is empty or still a placeholder" });
   } else if (body.length < 20) {
     issues.push({ field: "description", message: "description is too short (min 20 chars)" });

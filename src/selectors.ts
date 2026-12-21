@@ -48,7 +48,7 @@ export const DEPOSIT = {
    * « Choisissez » / the « Catégorie sélectionnée » button (leaf aria-label
    * « Catégorie Ordinateurs dans la famille Électronique. … »).
    */
-  categoryCards: ['[role="button"][aria-label*="catégorie" i]', 'button[aria-label^="Catégorie " i]', '[role="radio"][aria-label*="catégorie" i]'],
+  categoryCards: ['[role="button"][aria-label*="catégorie" i]', 'button[aria-label*="catégorie" i]', '[role="radio"][aria-label*="catégorie" i]'],
   /** Parses « …catégorie <name> dans la famille <family>… » out of an aria-label. */
   categoryAriaPattern: /cat[ée]gorie\s+(.+?)\s+dans la famille\s+(.+?)(?:\.|$)/i,
   /** Opens the full category tree when no suggestion fits. */
@@ -148,7 +148,7 @@ export const DEPOSIT = {
   ],
 
   /**
-   * Logical fields only the FINAL review shows (live 2026-11: « Description de
+   * Logical fields specific to the standard FINAL review (live 2026-11: « Description de
    * l'annonce », « Prix de vente souhaité », the « Location » address combobox).
    * Any ONE of them on a step marks it final, whatever its heading says.
    */

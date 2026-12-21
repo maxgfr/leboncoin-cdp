@@ -24,8 +24,8 @@ lists beyond what is shown.
 | Field | Type | Required to publish | Notes |
 |---|---|---|---|
 | `title` | string | yes (≥5 chars) | The ad title. |
-| `category` | string | yes | The site's own category name, as shown in the deposit form (e.g. `"Ordinateurs"`); if it is not offered, the site's first suggestion is picked and reported as a `note`. |
-| `price` | number | yes (> 0) | Euros, integer. |
+| `category` | string | yes | The site's own category name, as shown in the deposit form (e.g. `"Ordinateurs"`); real estate requires an exact match. Other categories can fall back to a suggestion reported in the fill report. |
+| `price` | number | yes (> 0) | Euros, integer. For Locations and Colocations this is a single rent amount. Ask about ambiguous charges. |
 | `zipcode` | string | yes (`\d{5}`) | French postal code; drives the location autocomplete. |
 | `city` | string | no | Resolved from the zipcode if blank. |
 | `address` | string | no (warning when missing) | Full street address, e.g. `"12 rue de Charenton, 75012 Paris"`: the deposit form's « À quelle adresse se trouve le bien ? » needs the number, the street and the city. **Private**: Leboncoin does not show it on the ad. Ask the user for it; never invent it, never geolocate. |
@@ -42,7 +42,13 @@ lists beyond what is shown.
 | `paused_at` | ISO string | (set by deactivate; cleared on reactivate) | |
 | `renewed_at` | ISO string | (set by `record --status renewed`) | Last bump (« Remettre en avant ») done by computer use; `status` stays `published`. |
 
-The markdown **body** (everything after the closing `---`) is the description.
+The markdown **body** (everything after the closing `---`) is the description. Remove
+`[À COMPLÉTER]`, `[TODO]` and `[TBD]` before publishing or editing.
+
+For real estate, use field labels such as `Type de bien`, `Classe énergie` and `GES` under
+`attributes`. For sales, include `Taxe foncière` and `Charges annuelles de copropriété`
+when known. A pending DPE leaves both grades blank. Only an explicit exemption permits
+`Non soumis au DPE`.
 
 ## Status state machine
 

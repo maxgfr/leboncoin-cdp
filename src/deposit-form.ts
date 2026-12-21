@@ -197,6 +197,8 @@ export interface FillResult {
 }
 
 export interface FillOptions {
+  /** DPE/GES and other closed vocabularies must never fall back to token overlap. */
+  exact?: boolean;
   /** Max wait for a typed combobox's (async) suggestions (ms, default 6 000). */
   optionWaitMs?: number;
   /**
@@ -231,7 +233,7 @@ export async function fillField(cdp: CDPClient, d: FieldDescriptor, value: strin
       `(async () => {
         /* fill-field */
         const norm = ${NORM_JS};
-        const pick = ${PICK_JS};
+        const pick = ${opts.exact ? "(labels, value) => labels.findIndex((l) => norm(l) === norm(value))" : PICK_JS};
         const visible = ${VISIBLE_JS};
         const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         const TYPE = ${JSON.stringify(d.type)}, VALUE = ${JSON.stringify(value)}, HINT = ${JSON.stringify(hint ?? "")};

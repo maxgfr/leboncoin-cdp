@@ -94,3 +94,20 @@ describe("validateAnnonce", () => {
     expect(r.issues.some((i) => i.field === "photos" && /not found/.test(i.message))).toBe(true);
   });
 });
+
+describe("unfinished descriptions", () => {
+  for (const marker of ["[À COMPLÉTER après le DPE]", "[a completer]", "[À  compléter]", "[ TODO: prix]", "[TBD]", "[tbd]", "[À COMPLÉTER]".normalize("NFD")]) {
+    it(`rejects ${marker} inside a real description`, () => {
+      const dir = makeDir();
+      writeAnnonce(dir, { ...valid, description: `${valid.description} DPE : ${marker}` });
+      withPhoto(dir);
+      expect(validateAnnonce(dir).issues).toEqual([expect.objectContaining({ field: "description", message: expect.stringContaining("placeholder") })]);
+    });
+  }
+  it("allows normal prose and unrelated bracketed words", () => {
+    const dir = makeDir();
+    writeAnnonce(dir, { ...valid, description: "Dossier à compléter avec vos papiers (todo-list fournie). [Todoist] [TBD123]" });
+    withPhoto(dir);
+    expect(validateAnnonce(dir).ok).toBe(true);
+  });
+});

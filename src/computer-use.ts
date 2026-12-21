@@ -4,7 +4,7 @@
  * browser, instead of CDP.
  *
  *   - `cu-sheet <slug> [--action <a>]` → annonces/<slug>/computer-use.md (+ JSON).
- *     publish (default): the deposit URL, the live 3-step wizard (WIZARD labels) with the
+ *     publish (default): the deposit URL, the category-specific wizard with the
  *     annonce.md value for each control, absolute photo paths + the OS file-dialog recipe,
  *     the labels each step showed (form-map.json, if any), a resume block (handoff.json,
  *     if any) and the safety rules. edit / delete / renew / mark-sold / deactivate / reactivate: an ordered
@@ -35,10 +35,13 @@ import { logicalValue } from "./field-match";
 import { logger } from "./logger";
 import { PHOTOS_DIRNAME, parseAnnonce, resolvePhotoPaths, writeAnnonce } from "./markdown";
 import type { FillReport, PublishResult } from "./publish";
+import { WIZARD_REAL_ESTATE as R, DPE_WARNING, RENT_QUESTION, estateAttributes, estateField, isRealEstateCategory, realEstateKind } from "./real-estate";
 import { writeReadiness } from "./readiness";
 import { type ButtonSelector, DEPOSIT, type LogicalFieldName, MANAGE } from "./selectors";
 import type { Annonce, AnnonceStatus } from "./types";
 import { type ValidationResult, validateAnnonce } from "./validate";
+
+export { WIZARD_REAL_ESTATE, REAL_ESTATE_CATEGORIES, isRealEstateCategory } from "./real-estate";
 
 export const HANDOFF_FILENAME = "handoff.json";
 export const CU_SHEET_FILENAME = "computer-use.md";
@@ -66,7 +69,7 @@ const CLAUDE_IN_CHROME_RULE =
  * steps, the last one being the review whose « Continuer » publishes.
  */
 export const WIZARD = {
-  step1: "Commençons par l'essentiel !",
+  step1: R.start,
   titleField: "Quel est le titre de l'annonce ?",
   suggestions: "Choisissez une catégorie suggérée",
   suggestion: "Choix N : catégorie <catégorie> dans la famille <famille>",
@@ -97,17 +100,21 @@ export const WIZARD = {
   quitNoSave: "Quitter sans enregistrer",
 } as const;
 
-export const SAFETY_RULES = [
-  "Fill ONLY the values in this sheet (they come from annonce.md); never invent content — a missing value (the address, a required attribute) is asked to the user.",
-  `Stop on the final step (« ${WIZARD.step3} », « Je confirme l'exactitude… »): its « Continuer » PUBLISHES — do NOT click the final « Continuer » / « Déposer mon annonce » unless the user explicitly gave the go-ahead.`,
-  `To abort: « ${WIZARD.quit} » → « ${WIZARD.quitNoSave} » (« ${WIZARD.saveDraft} » only if the user wants a draft).`,
-  "A DataDome captcha / « Vérification » page is solved by the human, never by the agent: pause and ask.",
-  "Work in the user's own browser (`leboncoin open <slug> --real`), where they are already logged in: never type their password, never log in for them.",
-  "Take a screenshot before every step and check it before moving on.",
-  CLAUDE_IN_CHROME_RULE,
-  "Advanced CDP engine only: dev-browser must stay attached to the scraper window (`dev-browser --connect <port>`): never let it launch its own browser (not logged in, automation flags).",
-  "Once the ad is live, run `leboncoin record <slug> --url <ad url>` so annonce.md is updated.",
-];
+function safetyRules(estate: boolean) {
+  const final = estate ? `« ${R.contact} », « ${R.confirm} »` : `« ${WIZARD.step3} », « Je confirme l'exactitude… »`;
+  return [
+    "Fill ONLY the values in this sheet (they come from annonce.md); never invent content — a missing value (the address, a required attribute) is asked to the user.",
+    `Stop on the final step (${final}): its « Continuer » PUBLISHES — do NOT click the final « Continuer » / « Déposer mon annonce » unless the user explicitly gave the go-ahead.`,
+    `To abort: « ${WIZARD.quit} » → « ${WIZARD.quitNoSave} » (« ${WIZARD.saveDraft} » only if the user wants a draft).`,
+    "A DataDome captcha / « Vérification » page is solved by the human, never by the agent: pause and ask.",
+    "Work in the user's own browser (`leboncoin open <slug> --real`), where they are already logged in: never type their password, never log in for them.",
+    "Take a screenshot before every step and check it before moving on.",
+    CLAUDE_IN_CHROME_RULE,
+    "Advanced CDP engine only: dev-browser must stay attached to the scraper window (`dev-browser --connect <port>`): never let it launch its own browser (not logged in, automation flags).",
+    "Once the ad is live, run `leboncoin record <slug> --url <ad url>` so annonce.md is updated.",
+  ];
+}
+export const SAFETY_RULES = safetyRules(false);
 
 /* ─────────────────────────────── handoff ─────────────────────────────── */
 
@@ -203,7 +210,8 @@ export function annonceValue(a: Annonce, field: string): string | null {
   const logical = REPORT_TO_LOGICAL[field];
   if (logical) return logicalValue(a, logical)?.value ?? null;
   const key = field.startsWith("attr:") ? field.slice(5) : field;
-  const attrs = a.attributes ?? {};
+  const kind = realEstateKind(a.category);
+  const attrs = kind ? estateAttributes(a.attributes, kind).values : (a.attributes ?? {});
   if (key in attrs) return String(attrs[key]);
   const hit = Object.keys(attrs).find((k) => fold(k) === fold(key));
   return hit ? String(attrs[hit]) : null;
@@ -366,6 +374,11 @@ export function readFormSteps(dir: string): CuStep[] | null {
 }
 
 export function buildCuSheet(dir: string, a: Annonce): CuSheet {
+  const kind = realEstateKind(a.category);
+  const attrs = kind && estateAttributes(a.attributes, kind);
+  const safety = safetyRules(!!kind);
+  if (attrs?.invalid) safety.push(DPE_WARNING);
+  if (kind === "rental") safety.push(`If rent is split or ambiguous, stop. ${RENT_QUESTION}`);
   return {
     slug: a.slug,
     action: "publish",
@@ -379,21 +392,22 @@ export function buildCuSheet(dir: string, a: Annonce): CuSheet {
       price: a.price,
       zipcode: a.zipcode,
       ...(a.city ? { city: a.city } : {}),
-      ...(a.address ? { address: a.address } : {}),
+      ...(a.address?.trim() ? { address: a.address.trim() } : {}),
       ...(a.condition ? { condition: a.condition } : {}),
-      ...(a.shipping !== undefined ? { shipping: a.shipping } : {}),
-      attributes: { ...a.attributes },
+      ...(!kind && a.shipping !== undefined ? { shipping: a.shipping } : {}),
+      attributes: attrs?.values ?? { ...a.attributes },
       photos: resolvePhotoPaths(dir, a),
       photos_dir: path.resolve(dir, PHOTOS_DIRNAME),
     },
     form_steps: readFormSteps(dir),
-    safety: SAFETY_RULES,
+    safety,
   };
 }
 
 /** Render the sheet as an ordered, human/agent-readable checklist. */
 export function renderCuSheet(s: CuSheet): string {
   const v = s.values;
+  const estate = isRealEstateCategory(v.category);
   const L: string[] = [`# Computer-use fill sheet — ${s.slug}`, ""];
   L.push("Generated by `leboncoin cu-sheet` from annonce.md. Fill ONLY these values, in this order, by finding each field by its visible label.");
   L.push("");
@@ -433,7 +447,7 @@ export function renderCuSheet(s: CuSheet): string {
 
   const port = s.handoff?.cdp_port ?? "<port>";
   L.push("## How to drive", "");
-  for (const line of ownBrowserDrivers(`leboncoin open ${s.slug} --real`, true)) L.push(line);
+  for (const line of ownBrowserDrivers(`leboncoin open ${s.slug} --real`, true, estate)) L.push(line);
   L.push(
     `3. Advanced (CDP engine, scraper window only): dev-browser attached to it — \`${devBrowserCommand(port)}\` (port printed by \`leboncoin open --deposit\`; optional: \`npm i -g dev-browser\`). Never let it launch its own browser.`,
   );
@@ -453,15 +467,16 @@ export function renderCuSheet(s: CuSheet): string {
 
   L.push("## 2. The deposit wizard, step by step", "");
   L.push(
-    "Three steps. Find each control by its visible label. Text fields are React inputs: click the field, then type (select all + Delete first if it holds text); prefer that over `form_input`, and always read the value back before moving on.",
+    (estate ? "Real-estate wizard (family « Immobilier »), seven steps. " : "Three steps. ") +
+      "Find each control by its visible label. Text fields are React inputs: click the field, then type (select all + Delete first if it holds text); prefer that over `form_input`, and always read the value back before moving on.",
     "",
   );
-  for (const line of wizardSteps(v)) L.push(line);
+  for (const line of estate ? realEstateWizardSteps(v) : wizardSteps(v)) L.push(line);
   L.push("");
 
   L.push("## Photos via the file dialog", "");
   L.push(`Photos folder: ${v.photos_dir}`, "");
-  for (const line of fileDialogRecipe(v.photos.length)) L.push(line);
+  for (const line of fileDialogRecipe(v.photos.length, estate)) L.push(line);
   L.push("");
 
   if (s.form_steps?.length) {
@@ -548,12 +563,90 @@ function wizardSteps(v: CuSheet["values"]): string[] {
   return L;
 }
 
+/** The address, description and price are separate intermediate steps for Immobilier. */
+export function realEstateWizardSteps(v: CuSheet["values"]): string[] {
+  const W = WIZARD;
+  const sale = realEstateKind(v.category) === "sale";
+  const attrs = Object.entries(v.attributes);
+  const lines: string[] = [];
+  let n = 1;
+  const box = (text: string) => lines.push(`${n++}. [ ] ${text}`);
+  const step = (index: number, label: string) => lines.push(`### Step ${index}${index === 7 ? " (final)" : ""} — « ${label} »`, "");
+  const next = () => {
+    box(`Click « ${W.next} ».`);
+    lines.push("");
+  };
+
+  step(1, W.step1);
+  box(`Title: ${v.title} — in « ${W.titleField} ».`);
+  box(
+    `Choose exactly « ${v.category} » in « Immobilier » from the suggestions or « ${W.otherCategory} ». Stop if absent. Click « ${W.next} » only if still on this step.`,
+  );
+  lines.push("");
+
+  step(2, R.address);
+  if (v.address) {
+    box(`« ${R.addressField} »: clear any prefill, type ${v.address} and click the matching suggestion. Never use « ${W.geolocate} ».`);
+    next();
+  } else {
+    box(
+      `« ${R.addressField} »: annonce.md has no \`address\`. STOP and ask the user for the full street address. Never invent it, never use « ${W.geolocate} ».`,
+    );
+    lines.push("");
+  }
+
+  step(3, R.details);
+  box(
+    `Check « ${R.propertyType} », surface, rooms and other criteria against the values below. « ${R.condition} » is optional. Look under « Caractéristiques » for « Vendu loué », « Climatisation » and similar options. Stop and ask for any missing required value.`,
+  );
+  for (const [key, value] of attrs) {
+    const field = estateField(key);
+    if (field !== "propertyTax" && field !== "coproCharges") lines.push(`   - ${key} → ${value}`);
+  }
+  if (v.condition) lines.push(`   - ${R.condition} → ${v.condition}`);
+  box(
+    `« ${R.energy} » / « ${R.ges} »: enter only supplied A–G grades or an explicitly stated « ${R.noDpe} ». For a pending DPE, leave both empty and tell the user.`,
+  );
+  next();
+
+  step(4, R.photos);
+  box(`Photos (in this order): use file_upload on the hidden input in « ${R.photoZone} » or the file dialog below.`);
+  for (const photo of v.photos) lines.push(`   - ${photo}`);
+  box(`Check ${v.photos.length} thumbnail(s) and the first « ${W.cover} ».`);
+  next();
+
+  step(5, R.describe);
+  box(
+    `Check « ${R.titleField} » reads « ${v.title} ». Type the body verbatim in « ${W.description} », then verify the text and character count. Do not use « ${R.aiDescription} ».`,
+  );
+  lines.push("", "````text", v.description, "````", "");
+  next();
+
+  step(6, R.price);
+  if (sale) {
+    box(`« ${R.priceField} » = ${v.price} (digits only).`);
+    const amount = (name: string) => attrs.find(([key]) => estateField(key) === name)?.[1] ?? "(not in annonce.md: leave empty)";
+    box(`« ${R.propertyTax} » = ${amount("propertyTax")}; « ${R.coproCharges} » = ${amount("coproCharges")}.`);
+  } else {
+    box(`« Loyer » = ${v.price} € only for a single unambiguous rent. If the form distinguishes charges, STOP. ${RENT_QUESTION}`);
+  }
+  next();
+
+  step(7, R.contact);
+  box(`Check the prefilled email and phone. Preserve « ${R.hideNumber} » and keep « ${R.canvassing} » OFF.`);
+  box(
+    `STOP before « ${W.next} »: the footer reads « ${R.confirm} » — that click PUBLISHES and accepts the terms. Screenshot the whole step and click only with the user's explicit go-ahead.`,
+  );
+  lines.push("", `Abort cleanly: « ${W.quit} » opens « ${W.quitModal} » → « ${W.quitNoSave} » (or « ${W.saveDraft} » if the user wants a draft).`);
+  return lines;
+}
+
 /**
  * The two drivers for the user's own browser, in order of preference: the Claude in Chrome
  * extension (when its tools are in the session), else desktop computer use on the window
  * `openCmd` opened. `photos`: add each driver's photo-upload line.
  */
-export function ownBrowserDrivers(openCmd: string, photos: boolean): string[] {
+export function ownBrowserDrivers(openCmd: string, photos: boolean, estate = false): string[] {
   const L = [
     "1. Preferred: the Claude in Chrome extension, if its tools (`mcp__claude-in-chrome__*`) are available in this session. It drives the user's real, logged-in Chrome or Brave, so `open --real` is optional.",
     "   - `tabs_context_mcp`, then `tabs_create_mcp`: work in a new tab of your own, `navigate` it to the start URL, and close it at the end.",
@@ -564,7 +657,9 @@ export function ownBrowserDrivers(openCmd: string, photos: boolean): string[] {
   ];
   if (photos) {
     L.push(
-      "   - For the photos, `file_upload` on the file input's ref with the absolute paths below; never click the file input. It needs the photos folder shared with the session (e.g. a connected folder), max 10 MB per call; otherwise use desktop computer use and the file-dialog recipe below.",
+      "   - For the photos, `file_upload` on the file input's ref with the absolute paths below; never click the file input. It needs the photos folder shared with the session (e.g. a connected folder), " +
+        (estate ? "use batches of about 3.8 MB or less" : "max 10 MB per call") +
+        "; otherwise use desktop computer use and the file-dialog recipe below.",
     );
   }
   L.push(`2. Else: desktop computer use (screenshots, clicks, typing) on the window \`${openCmd}\` opened. Loop: screenshot → act → screenshot to verify.`);
@@ -573,10 +668,12 @@ export function ownBrowserDrivers(openCmd: string, photos: boolean): string[] {
 }
 
 /** The OS file-dialog steps to upload every photo of `dir` (macOS, then Linux/GTK). */
-export function fileDialogRecipe(count: number): string[] {
+export function fileDialogRecipe(count: number, estate = false): string[] {
   const add = DEPOSIT.photoAddButton.textCandidates.map(quote).join(" / ");
   return [
-    `1. Click the add-photos control (« ${WIZARD.photoButton} » in the « ${WIZARD.photoZone} » zone; older labels: ${add}): the OS file dialog opens.`,
+    estate
+      ? `1. Click the « ${R.photoZone} » zone to open the OS file dialog.`
+      : `1. Click the add-photos control (« ${WIZARD.photoButton} » in the « ${WIZARD.photoZone} » zone; older labels: ${add}): the OS file dialog opens.`,
     "2. macOS: press Cmd+Shift+G, paste the photos folder path above, press Enter.",
     "   Linux (GTK): press Ctrl+L, type the photos folder path above, press Enter.",
     "3. Press Cmd+A (Linux: Ctrl+A) to select every photo of the folder — or Cmd/Ctrl-click only the files listed above if the folder holds others.",
@@ -748,10 +845,15 @@ function editChanges(dir: string, a: Annonce): { field: string; value: string }[
   const c: { field: string; value: string }[] = [
     { field: "Title", value: a.title },
     { field: "Description", value: a.description },
-    { field: "Price", value: `${a.price} €` },
-    { field: "Location", value: `${a.zipcode}${a.city ? ` ${a.city}` : ""}` },
+    { field: realEstateKind(a.category) === "rental" ? "Loyer" : "Price", value: `${a.price} €` },
+    {
+      field: "Location",
+      value: isRealEstateCategory(a.category)
+        ? a.address?.trim() || "Keep the current address. Ask the user before changing it."
+        : `${a.zipcode}${a.city ? ` ${a.city}` : ""}`,
+    },
   ];
-  if (a.condition) c.push({ field: "Condition (État)", value: a.condition });
+  if (a.condition) c.push({ field: isRealEstateCategory(a.category) ? R.condition : "Condition (État)", value: a.condition });
   if (a.shipping !== undefined) c.push({ field: "Shipping / delivery", value: a.shipping ? "yes" : "no" });
   for (const [k, v] of Object.entries(a.attributes ?? {})) c.push({ field: k, value: String(v) });
   c.push({ field: "Photos", value: `leave them as they are unless the user asked (folder: ${path.resolve(dir, PHOTOS_DIRNAME)})` });
@@ -759,7 +861,15 @@ function editChanges(dir: string, a: Annonce): { field: string; value: string }[
 }
 
 export function buildActionSheet(dir: string, a: Annonce, action: CuManageAction): CuActionSheet {
-  const plan = ACTION_PLANS[action];
+  const kind = realEstateKind(a.category);
+  const estateEdit = action === "edit" && kind;
+  const plan = estateEdit
+    ? {
+        ...ACTION_PLANS.edit,
+        stop: "Stop before « Valider les modifications ». Screenshot the form and get explicit consent to save. On « Boostez votre annonce ! », choose only « Modifier sans booster mon annonce ». Never pay.",
+        proof: ["the site confirms the changes or shows the updated ad awaiting moderation"],
+      }
+    : ACTION_PLANS[action];
   const start = actionStartUrl(a, action);
   const known = Boolean(a.leboncoin_url);
   const who = `title ${quote(a.title)}, price ${a.price} €${a.leboncoin_id ? `, id ${a.leboncoin_id}` : ""}`;
@@ -767,6 +877,12 @@ export function buildActionSheet(dir: string, a: Annonce, action: CuManageAction
   const record = `leboncoin record ${a.slug} --url ${a.leboncoin_url ?? "<ad url>"} --status ${recordStatus}`;
 
   const notes: string[] = [];
+  if (estateEdit) {
+    const attrs = estateAttributes(a.attributes, estateEdit);
+    a = { ...a, attributes: attrs.values, shipping: undefined };
+    if (attrs.invalid) notes.push(DPE_WARNING);
+    if (estateEdit === "rental") notes.push(`If rent is split or ambiguous, stop. ${RENT_QUESTION}`);
+  }
   if (!plan.allow.includes(a.status)) {
     notes.push(
       `annonce.md says status "${a.status}" (this action expects ${plan.allow.join(" or ")}): check the ad's real state in « Mes annonces » first, and stop if the action does not apply.`,
@@ -795,7 +911,10 @@ export function buildActionSheet(dir: string, a: Annonce, action: CuManageAction
       `Alternative — the « Mes annonces » list (${MANAGE.listingUrl}): open the ${tabs} tab${plan.bulk.tabs.length > 1 ? " (check both)" : ""}, ${search}, then tick ONLY this ad's checkbox — never ${quote(MY_ADS.selectAll)}. Screenshot and check that exactly one ad is ticked and that it is this one; the bulk button ${quote(plan.bulk.button)} at the top of the list then acts on it.`,
     );
   }
-  if (action === "edit") {
+  if (estateEdit) {
+    steps.push("Click « Modifier ». Check every section on the single page against the values below. Preserve contact details and leave canvassing off.");
+    steps.push(`STOP RULE: ${plan.stop}`);
+  } else if (action === "edit") {
     steps.push("Click it: the modify form opens (the same wizard as the deposit). Screenshot it.");
     steps.push(
       "Make every field match the values below, finding each by its visible label; the category usually cannot be changed. Move through the steps with « Continuer ».",

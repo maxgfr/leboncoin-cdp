@@ -15,6 +15,8 @@
  */
 import type { FieldDescriptor, FormMap } from "./form-introspect";
 import { ATTRIBUTE_LABELS, LOGICAL_FIELDS, type LogicalField, type LogicalFieldName } from "./selectors";
+import { normalizeText } from "./normalize";
+import { isRealEstateCategory, realEstateKind, isContactField, isRentField, ambiguousRent, estateAttributes, estateField } from "./real-estate";
 import type { Annonce } from "./types";
 
 export type MatchTarget = { kind: "logical"; name: LogicalFieldName } | { kind: "attribute"; key: string };
@@ -38,15 +40,7 @@ export interface MatchResult {
   unmatchedAttributes: string[];
 }
 
-/** Accent/case-insensitive, punctuation-free, single-spaced text. */
-export function normalizeText(s: string | undefined | null): string {
-  return String(s ?? "")
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
+export { normalizeText } from "./normalize";
 
 function hasWord(haystack: string, needle: string): boolean {
   if (!haystack || !needle) return false;
@@ -110,6 +104,10 @@ export function pickOption(options: string[], wanted: string, strict?: { minOver
  */
 export function pickCategoryCard(cards: { name: string; family?: string }[], wanted: string): { index: number; guessed: boolean } {
   if (cards.length === 0) return { index: -1, guessed: true };
+  if (isRealEstateCategory(wanted)) {
+    const index = cards.findIndex((c) => normalizeText(c.name) === normalizeText(wanted) && (!c.family || normalizeText(c.family) === "immobilier"));
+    return { index, guessed: index < 0 };
+  }
   const byName = pickOption(
     cards.map((c) => c.name),
     wanted,
@@ -245,21 +243,31 @@ export function matchFields(map: FormMap, a: Annonce, logical: Record<LogicalFie
   type Candidate = FieldMatch & { order: number };
   const candidates: Candidate[] = [];
   let order = 0;
+  const kind = realEstateKind(a.category);
+  const splitRent = kind === "rental" && ambiguousRent(map);
+  const fields = map.fields.filter((f) => !isContactField(f));
 
   for (const name of Object.keys(logical) as LogicalFieldName[]) {
     const value = name === "photos" ? { value: "" } : logicalValue(a, name);
     if (!value) continue;
-    for (const field of map.fields) {
-      const s = scoreLogical(field, name, logical[name]);
+    if (kind && (name === "donation" || name === "shipping" || name === "category")) continue;
+    if (splitRent && name === "price") continue;
+    for (const field of fields) {
+      const rent = kind === "rental" && name === "price";
+      if (rent && (!isRentField(field) || !logical.price.types.includes(field.type))) continue;
+      const s = rent ? { confidence: 1, via: "label" as const } : scoreLogical(field, name, logical[name]);
       if (s) candidates.push({ field, target: { kind: "logical", name }, ...value, ...s, order: order++ });
     }
   }
-  const attrs = Object.entries(a.attributes ?? {});
+  const attrs = Object.entries(kind ? estateAttributes(a.attributes, kind).values : (a.attributes ?? {}));
   for (const [key, raw] of attrs) {
     const value = String(raw ?? "");
     if (!value) continue;
-    for (const field of map.fields) {
-      const s = scoreAttribute(field, key);
+    const special = kind && estateField(key);
+    for (const field of fields) {
+      const target = kind && (estateField(field.label) ?? estateField(field.name ?? ""));
+      if (target && target !== special) continue;
+      const s = special && target === special ? { confidence: 1, via: "label" as const } : scoreAttribute(field, key);
       if (s) candidates.push({ field, target: { kind: "attribute", key }, value, ...s, confidence: s.confidence - 0.01, order: order++ });
     }
   }

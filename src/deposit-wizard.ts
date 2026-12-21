@@ -26,8 +26,9 @@
 import { isOnCaptcha, waitForCaptchaResolution } from "./captcha";
 import type { CDPClient } from "./cdp";
 import { clickButton, countElements, currentUrl, fillField, hasButton, pageHasText, uploadPhotos } from "./deposit-form";
-import { ADDRESS_MIN_OVERLAP, type MatchVia, isFieldFilled, matchFields, pickCategoryCard, pickOption, valueAlreadySet } from "./field-match";
+import { ADDRESS_MIN_OVERLAP, type MatchVia, isFieldFilled, matchFields, pickCategoryCard, pickOption, valueAlreadySet, normalizeText } from "./field-match";
 import { type FieldDescriptor, type FormMap, introspectForm } from "./form-introspect";
+import { ambiguousRent, estateAttributes, estateStep, ESTATE_FOOTER, isDpe, isRealEstateCategory, realEstateKind, RENT_QUESTION } from "./real-estate";
 import { logger } from "./logger";
 import { readFormError } from "./readiness";
 import type { ShotLog } from "./screenshot";
@@ -36,6 +37,8 @@ import type { Annonce } from "./types";
 import { delay } from "./utils";
 
 export interface WizardOptions {
+  /** Edit is a single form with its own save control, including for real estate. */
+  edit?: boolean;
   /** Absolute photo paths to upload when a file input appears ([] = never upload, e.g. edit). */
   photos: string[];
   maxSteps?: number;
@@ -153,7 +156,8 @@ async function chooseCategory(cdp: CDPClient, wanted: string, needed: boolean): 
     await delay(750);
     cards = await readCategoryCards(cdp);
   }
-  if (cards.length === 0 && needed && (await clickButton(cdp, DEPOSIT.categoryTreeButton))) {
+  const needsTree = cards.length === 0 ? needed : isRealEstateCategory(wanted) && pickCategoryCard(cards, wanted).index < 0;
+  if (needsTree && (await clickButton(cdp, DEPOSIT.categoryTreeButton))) {
     await delay(800);
     cards = await readCategoryCards(cdp);
   }
@@ -179,7 +183,7 @@ const PROBE_ANNONCE: Annonce = {
 };
 
 /**
- * Structural final-step guard, independent of any wording: only the last step
+ * Structural guard for the standard three-step deposit only. Its last step
  * (the review whose « Continuer » PUBLISHES) shows the description, the price or
  * the address (DEPOSIT.finalStepFields) — earlier steps ask for the title, the
  * category, the photos and the attributes. ANY one of them on a step = final, so
@@ -199,6 +203,7 @@ export function looksLikeFinalReview(map: FormMap): boolean {
 }
 
 export interface FinalStepOptions {
+  realEstate?: boolean;
   finalMarkers?: string[];
   finalButtons?: ButtonSelector[];
 }
@@ -213,8 +218,10 @@ export interface FinalStepOptions {
 export async function isOnFinalStep(cdp: CDPClient, opts: FinalStepOptions = {}, map?: FormMap): Promise<boolean> {
   const markers = opts.finalMarkers ?? DEPOSIT.finalStepMarkers;
   const buttons = opts.finalButtons ?? [DEPOSIT.publishButton];
-  if (looksLikeFinalReview(map ?? (await introspectForm(cdp)))) return true;
-  if (markers.length && (await pageHasText(cdp, markers))) return true;
+  const current = map ?? (await introspectForm(cdp));
+  if (estateStep(current) === "contact") return true;
+  if (!opts.realEstate && looksLikeFinalReview(current)) return true;
+  if (await pageHasText(cdp, [ESTATE_FOOTER, ...markers])) return true;
   for (const b of buttons) if (await hasButton(cdp, b)) return true;
   return false;
 }
@@ -226,7 +233,9 @@ export async function isOnFinalStep(cdp: CDPClient, opts: FinalStepOptions = {},
  * its own final-step check). The ONLY place the wizard clicks « Continuer ».
  */
 export async function clickNextStep(cdp: CDPClient, next: ButtonSelector, opts: FinalStepOptions = {}): Promise<"clicked" | "final" | "no-next"> {
-  if (await isOnFinalStep(cdp, opts)) return "final";
+  const current = await introspectForm(cdp);
+  if (await isOnFinalStep(cdp, opts, current)) return "final";
+  if (opts.realEstate && !estateStep(current)) return "no-next";
   return (await clickButton(cdp, next)) ? "clicked" : "no-next";
 }
 
@@ -250,9 +259,14 @@ function describe(f: FormMap["fields"][number]): string {
   return f.label || f.altLabels?.[0] || f.key;
 }
 
+function exactOption(target: string): boolean {
+  return target.startsWith("attr:") && isDpe(target.slice(5));
+}
+
 /** Does the control show the annonce value? An address counts when it is the picked suggestion for it. */
 function holds(f: FieldDescriptor, target: string, value: string): boolean {
   if (target === "location") return !!String(f.value ?? "").trim() && pickOption([f.value], value, { minOverlap: ADDRESS_MIN_OVERLAP }) === 0;
+  if (exactOption(target)) return normalizeText(f.value) === normalizeText(value);
   return valueAlreadySet(f, value);
 }
 
@@ -298,13 +312,16 @@ async function fillPass(cdp: CDPClient, a: Annonce, map: FormMap, st: StepState)
     const label = describe(m.field);
     const prior = st.fills.findIndex((f) => f.target === target);
     if (prior >= 0) st.fills.splice(prior, 1);
-    if (holds(m.field, target, m.value)) {
+    const pickAddress = target === "location" && isRealEstateCategory(a.category) && estateStep(map) === "address";
+    if (!pickAddress && holds(m.field, target, m.value)) {
       st.fills.push({ target, field: label, value: m.value, ok: true, via: m.via, detail: "prefilled", ref: m.field.ref });
       st.written.add(target);
       st.failed.delete(target);
       continue;
     }
-    const r = await fillField(cdp, m.field, m.value, m.hint, { address: target === "location" });
+    // Some geocoders expose a plain input until their suggestions appear.
+    const control = pickAddress && m.field.type === "text" ? { ...m.field, type: "combobox" as const } : m.field;
+    const r = await fillField(cdp, control, m.value, m.hint, { address: target === "location", exact: exactOption(target) });
     st.fills.push({ target, field: label, value: m.value, ok: r.ok, via: m.via, detail: r.detail, reason: r.reason, ref: m.field.ref });
     if (r.ok) {
       st.written.add(target);
@@ -335,7 +352,8 @@ async function verifyPass(cdp: CDPClient, st: StepState, settleMs: number): Prom
   for (const f of drifted) {
     const now = map.fields.find((x) => x.ref === f.ref);
     if (!now) continue;
-    const r = await fillField(cdp, now, f.value, undefined, { address: f.target === "location" });
+    const control = f.target === "location" && estateStep(map) === "address" && now.type === "text" ? { ...now, type: "combobox" as const } : now;
+    const r = await fillField(cdp, control, f.value, undefined, { address: f.target === "location", exact: exactOption(f.target) });
     f.detail = r.ok ? `rewritten (the site had changed it)${r.detail ? `: ${r.detail}` : ""}` : r.detail;
     f.ok = r.ok;
     f.reason = r.reason;
@@ -383,7 +401,10 @@ async function settleForm(cdp: CDPClient, before: FormMap, pollMs: number, expec
 export async function runWizard(cdp: CDPClient, a: Annonce, opts: WizardOptions): Promise<WizardResult> {
   const maxSteps = opts.maxSteps ?? 15;
   const settle = opts.settleMs ?? 1_500;
-  const finalOpts: FinalStepOptions = { finalMarkers: opts.finalMarkers, finalButtons: opts.finalButtons };
+  const kind = realEstateKind(a.category);
+  const realEstate = !!kind && !opts.edit;
+  const estate = kind && estateAttributes(a.attributes, kind);
+  const finalOpts: FinalStepOptions = { realEstate, finalMarkers: opts.finalMarkers, finalButtons: opts.finalButtons };
   const nextButton = opts.nextButton ?? DEPOSIT.nextButton;
 
   const result: WizardResult = {
@@ -393,7 +414,7 @@ export async function runWizard(cdp: CDPClient, a: Annonce, opts: WizardOptions)
     expectedPhotos: opts.photos.length,
     written: [],
     failed: [],
-    unmatchedAttributes: Object.keys(a.attributes ?? {}),
+    unmatchedAttributes: Object.keys(estate?.values ?? a.attributes ?? {}),
     prefilled: [],
   };
   const written = new Set<string>();
@@ -419,6 +440,21 @@ export async function runWizard(cdp: CDPClient, a: Annonce, opts: WizardOptions)
     const st: StepState = { fills: [], matchedRefs: new Set(), written, failed };
     let map = await introspectForm(cdp);
     const finalAtEntry = await isOnFinalStep(cdp, finalOpts, map);
+    const step = estateStep(map);
+    // A real-estate contact page contains private account details only. Do not
+    // fill, toggle or include its prefilled values in the list of suggestions.
+    const ambiguous = kind === "rental" && (step === "price" || opts.edit) && ambiguousRent(map);
+    if (ambiguous || (realEstate && (finalAtEntry || !step))) {
+      const final = !ambiguous && step === "contact" && (await pageHasText(cdp, [ESTATE_FOOTER]));
+      const unresolvedRequired = final ? map.fields.filter((f) => blocksStep(f) && !isFieldFilled(f)).map(describe) : [];
+      // Avoid copying the account's email and phone into reports and form-map.json.
+      if (step === "contact") map = { ...map, fields: map.fields.map((field) => ({ ...field, value: "" })) };
+      result.steps.push({ index, title: map.step?.title ?? "", url, fills: [], unresolvedRequired, final, formMap: map });
+      await opts.shotLog?.shot(cdp, `step-${String(index).padStart(2, "0")}`);
+      result.stop = final ? "final" : "stuck";
+      if (!final) result.error = ambiguous ? RENT_QUESTION : "Unrecognised or conflicting real-estate step. Check the form before continuing.";
+      break;
+    }
     const unmatched = (u: string[]) => {
       result.unmatchedAttributes = result.unmatchedAttributes.filter((k) => u.includes(k));
     };
@@ -448,16 +484,16 @@ export async function runWizard(cdp: CDPClient, a: Annonce, opts: WizardOptions)
 
     // The step can keep rendering controls (live 2026-11: the category attributes,
     // prefilled from the title, appear once the photos are in): fill those too.
-    const settled = await settleForm(cdp, map, Math.min(settle, 750), result.uploadedPhotos > 0 && st.fills.some((f) => f.target === "photos"));
+    const settled = await settleForm(cdp, map, Math.min(settle, 750), !realEstate && result.uploadedPhotos > 0 && st.fills.some((f) => f.target === "photos"));
     if (settled.step?.fingerprint !== map.step?.fingerprint) {
       map = settled;
       unmatched(await fillPass(cdp, a, map, st));
     }
 
     // Category cards (the site advances by itself once one is clicked) — never on the final step.
-    if (categoryAttempts < 2 && !finalAtEntry) {
+    if (categoryAttempts < 2 && !finalAtEntry && (!kind || (step === "start" && !written.has("category")))) {
       // Waits for suggestions / opens the tree only when no category is set yet and the step cannot go on without one.
-      const allowTree = !written.has("category") && written.has("title") && !(await hasButton(cdp, nextButton));
+      const allowTree = !written.has("category") && written.has("title") && (realEstate || !(await hasButton(cdp, nextButton)));
       const chosen = await chooseCategory(cdp, a.category, allowTree);
       if (chosen) {
         categoryAttempts++;
@@ -474,7 +510,7 @@ export async function runWizard(cdp: CDPClient, a: Annonce, opts: WizardOptions)
         if (chosen.guessed) logger.warn(`Category « ${a.category || "(none)"} » not offered — picked the site's suggestion « ${chosen.picked} ». Check it.`);
         await delay(settle);
         const after = await introspectForm(cdp);
-        if (after.step?.fingerprint !== map.step?.fingerprint) {
+        if (after.step?.fingerprint !== map.step?.fingerprint && (!realEstate || estateStep(after) !== "start")) {
           result.steps.push({ index, title: map.step?.title ?? "", url, fills: st.fills, unresolvedRequired: [], final: false, formMap: map });
           await opts.shotLog?.shot(cdp, `step-${String(index).padStart(2, "0")}`);
           continue; // auto-advanced to the next step
@@ -490,6 +526,15 @@ export async function runWizard(cdp: CDPClient, a: Annonce, opts: WizardOptions)
     const unresolvedRequired = filledMap.fields
       .filter((f) => blocksStep(f) && !(f.type === "file" ? photosOk : isFieldFilled(f)))
       .map((f) => `${describe(f)} (required on the live form — ${f.requiredSource ?? "required"})`);
+    if (realEstate && step === "start" && !written.has("category")) unresolvedRequired.push(`Category « ${a.category} » not found in Immobilier`);
+    if (realEstate && step === "address" && !written.has("location")) unresolvedRequired.push("Adresse (pick the matching street address)");
+    if (realEstate && step === "price" && !written.has("price")) unresolvedRequired.push("Prix (confirm the amount with the user)");
+    if (estate?.invalid && filledMap.fields.some((f) => (isDpe(f.label) || isDpe(f.name ?? "")) && isFieldFilled(f))) {
+      result.steps.push({ index, title: filledMap.step?.title ?? "", url, fills: st.fills, unresolvedRequired, final: false, formMap: filledMap });
+      result.stop = "stuck";
+      result.error = "DPE is pending but the form already contains a rating. Ask the user to clear or verify it.";
+      break;
+    }
     const final = finalAtEntry || (await isOnFinalStep(cdp, finalOpts, filledMap));
     result.steps.push({ index, title: filledMap.step?.title ?? "", url, fills: st.fills, unresolvedRequired, final, formMap: filledMap });
     await opts.shotLog?.shot(cdp, `step-${String(index).padStart(2, "0")}`);

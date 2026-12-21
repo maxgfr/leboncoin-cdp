@@ -61,7 +61,8 @@ Brave alike and acts in the user's real, logged-in profile, so `open --real` is 
 - **Screenshot** (`computer` screenshot) before every irreversible step, then apply the stop rule.
 - **Photos:** `file_upload` on the file input's ref with the sheet's absolute paths — no native
   dialog. Never click the file input (that opens the OS dialog). It only reaches files shared with
-  the session (e.g. the photos folder connected to it), at most 10 MB per call; otherwise switch
+  the session (e.g. the photos folder connected to it), at most 10 MB per call (use about
+  3.8 MB or less for real estate). Otherwise switch
   to desktop computer use and the [file-dialog recipe](#4-photos-os-file-dialog). Then check the
   thumbnail count.
 - **No native dialogs.** A JS `alert` / `confirm` freezes the extension: never trigger one blindly.
@@ -107,9 +108,11 @@ Find every control by its visible label (class names are hashed and change; labe
 accents and case do not matter). An attribute key may already be the label (`Taille d'écran`) or
 a technical key (`brand` → « Marque »). A required field is marked with `*`. Text fields are React
 inputs: click + type, then read the value back. Comboboxes: open, click the option whose text
-matches; if none matches exactly, pick the closest and tell the user.
+matches. For real estate, stop and ask if no exact category or DPE option matches.
 
-## 2. The deposit wizard — three steps
+## 2. The deposit wizard
+
+### Standard categories — three steps
 
 Walked live in the user's own browser (2026-11). Screenshot each new step before acting.
 
@@ -162,6 +165,38 @@ It shows Galerie, Titre, « Informations clés », then:
    the user (with the recommended price range), and click it only with their explicit go-ahead —
    or let them click.
 
+### Real estate — seven steps
+
+The real-estate flow below follows the December 2026 walkthrough supplied for this project.
+
+1. **« Commençons par l'essentiel ! »** — type the title and select the exact category under
+   « Immobilier » (« Ventes immobilières », « Locations » or « Colocations »). Use « Continuer »
+   if the site has not already advanced.
+2. **« Où se situe votre bien ? »** — clear any prefilled « Adresse * », enter the full
+   `address` and pick the matching suggestion. Ask for a missing address. Never use geolocation.
+3. **« Dites-nous en plus »** — check property type, surface, rooms, floor, heating, parking
+   and features against `attributes`. « État du bien » is optional. Look in « Caractéristiques »
+   for « Vendu loué » or « Climatisation ». Use only the supplied A–G grades for « Classe énergie »
+   and « GES ». Only use « Non soumis au DPE » when explicitly supplied. For a pending DPE,
+   leave both fields blank and tell the user. Stop if the site already selected a rating.
+4. **« Ajoutez des photos »** — use the hidden file input in « Cliquez et déposez un nombre
+   illimité de photos ». Check the thumbnail count, order and cover.
+5. **« Décrivez votre bien ! »** — verify the title and enter the description verbatim.
+   Skip « Me proposer une description » and verify the character count.
+6. **« Quel est votre prix ? »** — for sales, enter `price` in « Votre prix de vente » and
+   copy « Taxe foncière » and « Charges annuelles de copropriété » only when supplied. For
+   rentals and shared housing, use `price` for one unambiguous rent. When the form distinguishes
+   charges, ask the user which amounts to enter.
+7. **« Vos coordonnées »** — verify the prefilled email and phone. Preserve « Masquer le
+   numéro » and keep canvassing off. **Stop before « Continuer »**. The footer starts with
+   « En validant la diffusion de mon annonce… ». Clicking publishes and accepts the terms.
+   Screenshot the step and get explicit consent for this ad.
+
+For a real-estate edit, « Modifier » opens a single page. Stop before « Valider les
+modifications ». With explicit permission to save, choose « Modifier sans booster mon annonce »
+on « Boostez votre annonce ! ». Check the save confirmation or the updated ad in moderation
+before recording the outcome. Never buy a boost.
+
 ## 3. Errors and aborting
 
 - A step refuses to continue: read the red error under the field, fix it from the sheet, or ask
@@ -174,7 +209,7 @@ It shows Galerie, Titre, « Informations clés », then:
 
 With Claude in Chrome, use `file_upload` instead (see above). With desktop computer use: the
 sheet gives the photos folder (absolute path) and the files in order. Click « Importer » (or the
-« Cliquez et déposez jusqu'à 20 photos » zone). The OS file dialog opens:
+photo zone named in the sheet). The OS file dialog opens:
 
 - macOS: press `Cmd+Shift+G`, paste the **folder** path, Enter; then `Cmd+A` to select every
   photo of that folder (or `Cmd`-click only the listed files if it holds others); « Ouvrir ».
@@ -186,7 +221,8 @@ order matters. In a handoff, upload only `remaining_photos`.
 
 ## 5. Recognise the final step
 
-The final step is the review: on today's site « Un dernier aperçu avant de publier votre
+For real estate, stop on « Vos coordonnées » (step 7), even without « Je confirme
+l'exactitude ». For a standard deposit the review is « Un dernier aperçu avant de publier votre
 annonce ! » with « Je confirme l'exactitude… » in the footer; older variants read « Avant de
 publier » or show « Déposer mon annonce » / « Publier mon annonce » (the same markers as
 `captcha-and-safety.md`). It repeats title + description + price + address on one page, and its
@@ -339,5 +375,5 @@ EOF
 
 Repeat look → act → verify through each step (« Continuer » by ref). When the snapshot shows the
 review step (« Avant de publier » / « Je confirme l'exactitude… », title + description + price +
-address on one page), **stop**: do not click its button; tell the user to review and submit, then
+address on one page) or the real-estate « Vos coordonnées » step, **stop**: do not click its button; tell the user to review and submit, then
 `record`.

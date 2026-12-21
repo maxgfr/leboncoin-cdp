@@ -1,4 +1,4 @@
-import { expect, test, describe, beforeAll, afterAll } from "vitest";
+import { expect, test, describe, beforeAll, afterAll, vi } from "vitest";
 import {
   browserKey,
   getBrowserAppName,
@@ -14,9 +14,9 @@ import {
   selectBrowser,
 } from "../config";
 import type { BrowserType } from "../config";
-import os from "os";
-import path from "path";
-import fs from "fs";
+import os from "node:os";
+import path from "node:path";
+import fs from "node:fs";
 
 // Redirect the scraper home to a throwaway dir so the test suite never wipes
 // the user's real ~/.lbc-scraper profile (cookies/login).
@@ -175,18 +175,20 @@ describe("getBrowserPath", () => {
     expect(() => getBrowserPath("firefox" as BrowserType)).toThrow("Unknown browser");
   });
 
-  // These tests depend on which browsers are installed.
-  // We test that the function throws with a helpful message
-  // if the browser is not found.
-  test("throws helpful error for missing browser", () => {
-    // Chromium is unlikely to be installed in most dev environments
-    try {
-      getBrowserPath("chromium");
-    } catch (error: any) {
-      expect(error.message).toContain("not found at");
-      expect(error.message).toContain("Chromium");
-    }
-  });
+  for (const platform of ["darwin", "linux"] as const) {
+    test(`explains how to locate a missing browser on ${platform}`, () => {
+      const system = vi.spyOn(os, "platform").mockReturnValue(platform);
+      const access = vi.spyOn(fs, "accessSync").mockImplementation(() => {
+        throw new Error("ENOENT");
+      });
+      try {
+        expect(() => getBrowserPath("chromium")).toThrow(/chromium not found.*--chrome-path/i);
+      } finally {
+        access.mockRestore();
+        system.mockRestore();
+      }
+    });
+  }
 });
 
 describe("per-browser profiles (Brave support)", () => {

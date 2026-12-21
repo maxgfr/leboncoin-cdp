@@ -98,6 +98,8 @@ Structural gate (pure, no CDP). Checks: title (≥5), category, price (>0), zipc
 (`\d{5}`), ≥1 photo in `photos/`, listed photos exist, non-placeholder description
 (≥20 chars), `status: draft`. Warns (never fails) on a long title/description, too many
 photos, and a missing `address` (the deposit form needs a full street address: ask the user).
+Descriptions with `[À COMPLÉTER]`, `[TODO]` or `[TBD]`, including annotated markers, fail
+validation. Publish and edit also refuse unfinished descriptions before connecting.
 - `--json` prints `{ok, slug, issues[], warnings[]}`.
 - **Exit 0 if valid, non-zero if not** — gate publishing on this.
 
@@ -128,6 +130,8 @@ content, never clicked past). Writes `annonces/<slug>/`: `publish-preview.png` (
 - `--no-screenshot` — skip all captures.
 - `--yes` — submit, **only** when the wizard stopped on the recognised final step (else
   `reason: "form-error"`); still pauses for a captcha; detects a form error.
+  Real estate also requires a ready form, no missing values and a fresh check of the
+  « Vos coordonnées » heading and « En validant la diffusion de mon annonce… » footer.
 - `--dry-run` — fill only, print the report, submit nothing.
 - `--timeout-submit <ms>` — max wait for the published ad to appear (default 900000 = 15 min).
 - On success: writes `leboncoin_id`/`leboncoin_url`/`published_at`, `status: published`.
@@ -179,7 +183,8 @@ Build the sheet an agent follows to do an account action by **computer use** (sc
 clicks, typing) in the user's own, already logged-in browser. Writes
 `annonces/<slug>/computer-use.md`. `--action` is `publish` (default) | `edit` | `delete` |
 `renew` | `mark-sold` | `deactivate` | `reactivate`.
-- `publish`: the deposit URL, then the live 3-step wizard with its labels and the annonce.md
+- `publish` selects the wizard by category. Real estate uses seven steps ending on
+  « Vos coordonnées ». The standard wizard has three steps with the labels and the annonce.md
   value for each control — step 1 title + suggested category; step 2 the absolute photo paths,
   a check of every attribute Leboncoin prefilled against `attributes`, condition « État »; step 3
   the description that **replaces** Leboncoin's AI-prefilled text, « Je vends » + price, the

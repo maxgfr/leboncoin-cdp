@@ -28,6 +28,7 @@ import { captureScreenshot } from "./screenshot";
 import { type ButtonSelector, DEPOSIT, MANAGE } from "./selectors";
 import type { Annonce, AnnonceStatus } from "./types";
 import { delay } from "./utils";
+import { requireFinishedDescription } from "./validate";
 
 const TOS_REMINDER = "Reminder: automating a real account may breach Leboncoin's ToS — pace your actions and don't mass-post.";
 
@@ -69,6 +70,7 @@ function promptYesNo(question: string): Promise<boolean> {
 }
 
 interface ActionConfig {
+  validate?: (a: Annonce) => void;
   /** Statuses the annonce must be in for this action. */
   allow: AnnonceStatus[];
   /** Confirmation question (omit to skip the prompt — e.g. semi-auto edit). */
@@ -89,6 +91,7 @@ async function withAd(
   if (!a.leboncoin_id) throw new Error(`annonce "${slug}" has no leboncoin_id — it was never published`);
   if (!cfg.allow.includes(a.status)) throw new Error(`annonce "${slug}" is "${a.status}" — expected ${cfg.allow.join(" or ")}`);
 
+  cfg.validate?.(a);
   if (cfg.confirm && !opts.yes) {
     const ask = deps.confirm ?? promptYesNo;
     if (!(await ask(cfg.confirm(a)))) {
@@ -193,7 +196,7 @@ export async function runReactivate(annoncesDir: string, slug: string, opts: Man
 
 export async function runEdit(annoncesDir: string, slug: string, opts: ManageOptions = {}, deps: Partial<ManageDeps> = {}): Promise<ManageResult> {
   // No confirm: semi-auto edit prefills the modify form and lets the human save.
-  return withAd(annoncesDir, slug, opts, deps, { allow: ["published", "paused"] }, async (cdp, a, dir) => {
+  return withAd(annoncesDir, slug, opts, deps, { allow: ["published", "paused"], validate: requireFinishedDescription }, async (cdp, a, dir) => {
     // Bail before filling if the modify form never opened — otherwise we'd fill
     // the (still-showing) ad view page and falsely report success.
     if (!(await clickButtonOrMenu(cdp, MANAGE.editButton, MANAGE.overflowMenu))) {
@@ -202,7 +205,7 @@ export async function runEdit(annoncesDir: string, slug: string, opts: ManageOpt
     }
     await delay(2_000);
     // Same wizard as publish; photos are NOT re-uploaded (they are already on the ad).
-    const report = await fillForm(cdp, a, [], undefined, { finalButtons: [MANAGE.saveButton, DEPOSIT.publishButton] });
+    const report = await fillForm(cdp, a, [], undefined, { edit: true, finalButtons: [MANAGE.saveButton, DEPOSIT.publishButton] });
 
     let previewPng: string | undefined;
     if (opts.screenshot !== false) {

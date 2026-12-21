@@ -7,7 +7,10 @@
   waits. The user reviews it in the real browser and submits it themselves (on that step the
   button reads « Continuer »). That human click is also what clears DataDome at submit. This
   is the safe default — use it unless the user explicitly opts into full-auto.
-- **The final step is never clicked by accident.** It is recognised by its content (« avant de
+- **Real estate** stops on « Vos coordonnées ». The address, description and price are
+  intermediate steps. Automatic submission requires both the contact heading and
+  « En validant la diffusion de mon annonce… », a ready form and explicit consent.
+- **The standard final step** is recognised by its content (« avant de
   publier », « je confirme l'exactitude »), by an explicit publish button, and structurally
   (title + description + price/address on one step); `--diagnostic`, `doctor` and the default
   mode never submit.

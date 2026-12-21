@@ -229,3 +229,10 @@ describe("« Mes annonces » (live labels, 2026-11) — unit only: no ad was ava
     expect(cdp.clicks).toEqual([]);
   });
 });
+
+it("refuses an unfinished edit before connecting", async () => {
+  const { root } = setup({ description: "Appartement en location. [À COMPLÉTER]" });
+  const connect = vi.fn();
+  await expect(runEdit(root, "ad", { yes: true }, { connect })).rejects.toThrow(/description.*placeholder/);
+  expect(connect).not.toHaveBeenCalled();
+});

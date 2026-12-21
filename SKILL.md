@@ -53,7 +53,7 @@ node scripts/leboncoin.mjs <command> [options]
 | `new <slug>` | Scaffold `annonces/<slug>/annonce.md` + `photos/`. `--notes`/`--price`/`--zipcode`/`--address`/`--condition`/`--attributes` prefill it. |
 | `comparables <slug>` | Scrape similar live listings → `comparables.json` + `comparables.md` (price/keyword/attribute grounding). No login. `--own-browser`: no browser launched, prints the steps for the user's browser (search URL, a `javascript_tool` snippet that writes the JSON into the page, `get_page_text` to read it); save it to a file, then `--import <file>` writes the same two files. |
 | `validate <slug>` | Structural gate: required fields, ≥1 photo, real description, `status: draft`. Exit ≠ 0 if invalid (warnings are advisory). |
-| `cu-sheet <slug> [--action <a>]` | The computer-use sheet → `computer-use.md` (`--json`). `publish` (default): deposit URL, the live 3-step wizard with each value, absolute photo paths + the file-dialog recipe, per-step labels (`form-map.json`), resume block (`handoff.json`). `edit`/`delete`/`renew`/`mark-sold`/`deactivate`/`reactivate`: start URL, how to find the ad, the controls to click, the proof of success, the stop rule, the `record` command. |
+| `cu-sheet <slug> [--action <a>]` | The computer-use sheet → `computer-use.md` (`--json`). `publish` (default): deposit URL, the standard three steps or seven real-estate steps with each value, absolute photo paths + the file-dialog recipe, per-step labels (`form-map.json`), resume block (`handoff.json`). `edit`/`delete`/`renew`/`mark-sold`/`deactivate`/`reactivate`: start URL, how to find the ad, the controls to click, the proof of success, the stop rule, the `record` command. |
 | `open [<slug>] --real [--action <a>]` | Open the action's start page (`--url` wins) in the user's **own** browser through the OS (`open -a "<App>"` / `xdg-open`) — no CDP, no scraper profile. `--browser brave` once picks the app. |
 | `record <slug> --url <u> [--status <s>]` | After a computer-use action: write back `leboncoin_url`/`_id`, `status` (`published` default, `sold`, `paused`, `deleted`, `renewed` = stays published + `renewed_at`), timestamp; removes `handoff.json`. |
 | `list` / `status` | Show local annonces and their state (`draft`/`published`/`sold`/`paused`/`deleted`). |
@@ -100,14 +100,19 @@ Common flags: `--annonces-dir <dir>` (default `./annonces`), `--browser <chrome|
       click the field, then type — Leboncoin's React inputs; `form_input` only as a fallback) →
       verify: read every value back. Photos: `file_upload` on the file input's ref with the
       sheet's absolute paths (never click the input; needs the photos folder shared with the
-      session, ≤ 10 MB per call), else the file-dialog recipe. Screenshot before each
+      session, ≤ 10 MB per call, about 3.8 MB for real estate), else the file-dialog recipe. Screenshot before each
       irreversible step. Never trigger a native alert/confirm (it freezes the extension): if one
       shows, ask the user to dismiss it. `javascript_tool` truncates its return value at ~1,000
       chars: never return large data from it (write it into the page, read it with `get_page_text`).
    2. **Desktop computer use** (screenshots, clicks) on the window `open --real` opened.
    3. dev-browser — only for the advanced CDP scraper window (below).
 
-   Publish = a 3-step wizard (the sheet follows it): **1** title → click the suggested category;
+   **Real estate** (« Ventes immobilières », « Locations », « Colocations ») has seven steps.
+   Follow the sheet through the address, property details, photos, description and price.
+   Leave a pending DPE empty and ask about split rent. **Stop on « Vos coordonnées »**.
+   Its « Continuer » publishes the ad and accepts the terms. See `references/computer-use.md`.
+
+   **Standard deposits** have three steps. **1** title → click the suggested category;
    **2** photos, then **check every attribute Leboncoin auto-prefilled** from the title against
    `annonce.md` and fix mismatches, « État », « Continuer »; **3** (final review) **replace the
    AI-generated description Leboncoin prefilled** with the `annonce.md` body verbatim and verify

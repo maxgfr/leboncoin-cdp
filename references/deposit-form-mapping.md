@@ -26,7 +26,15 @@ Attributes in `annonce.md` match by technical key (`computer_brand`), by rhf suf
 works. Option values (État, Marque…) are matched to the offered options tolerantly (exact >
 prefix > contains > shared words: « 12 à 14 » → « 12 à 14” (33cm à 37cm) »).
 
-## The wizard (as verified live on 2026-11-25)
+## Real-estate deposits
+
+For « Ventes immobilières », « Locations » and « Colocations », use the
+[seven steps](computer-use.md#real-estate--seven-steps). Match the exact category, property
+type label and supplied DPE/GES options. The address, description and price appear on separate
+intermediate steps. Stop on unknown headings, conflicting final signals or ambiguous rent.
+Only « Vos coordonnées » with the terms footer confirms a complete final step for `--yes`.
+
+## Standard wizard (as verified live on 2026-11-25)
 
 « Déposer une annonce » is a **multi-step wizard** (`deposit-wizard.ts`):
 

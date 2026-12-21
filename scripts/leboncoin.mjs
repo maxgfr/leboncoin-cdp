@@ -292,6 +292,13 @@ var init_markdown = __esm({
 
 // src/validate.ts
 import path3 from "path";
+function unfinishedDescription(body) {
+  const text = body.trim().normalize("NFC");
+  return !text || text === PLACEHOLDER_BODY.trim() || PLACEHOLDER_RE.test(text);
+}
+function requireFinishedDescription(a) {
+  if (unfinishedDescription(a.description)) throw new Error(`annonce "${a.slug}": description is empty or still contains a placeholder`);
+}
 function validateAnnonce(dir) {
   const slug = path3.basename(path3.resolve(dir));
   let a;
@@ -331,7 +338,7 @@ function validateAnnonce(dir) {
     }
   }
   const body = a.description.trim();
-  if (!body || body === PLACEHOLDER_BODY.trim() || PLACEHOLDER_RE.test(body)) {
+  if (unfinishedDescription(body)) {
     issues.push({ field: "description", message: "description body is empty or still a placeholder" });
   } else if (body.length < 20) {
     issues.push({ field: "description", message: "description is too short (min 20 chars)" });
@@ -358,7 +365,7 @@ var init_validate = __esm({
   "src/validate.ts"() {
     "use strict";
     init_markdown();
-    PLACEHOLDER_RE = /fill this in|décris ton article ici|lorem ipsum/i;
+    PLACEHOLDER_RE = /fill this in|décris ton article ici|lorem ipsum|\[\s*(?:[àa]\s+compl[ée]ter|todo|tbd)(?=\s|:|\]|$)/i;
     TITLE_MAX = 100;
     DESC_MAX = 4e3;
     PHOTOS_MAX = 25;
@@ -450,7 +457,7 @@ var init_selectors = __esm({
        * « Choisissez » / the « Catégorie sélectionnée » button (leaf aria-label
        * « Catégorie Ordinateurs dans la famille Électronique. … »).
        */
-      categoryCards: ['[role="button"][aria-label*="cat\xE9gorie" i]', 'button[aria-label^="Cat\xE9gorie " i]', '[role="radio"][aria-label*="cat\xE9gorie" i]'],
+      categoryCards: ['[role="button"][aria-label*="cat\xE9gorie" i]', 'button[aria-label*="cat\xE9gorie" i]', '[role="radio"][aria-label*="cat\xE9gorie" i]'],
       /** Parses « …catégorie <name> dans la famille <family>… » out of an aria-label. */
       categoryAriaPattern: /cat[ée]gorie\s+(.+?)\s+dans la famille\s+(.+?)(?:\.|$)/i,
       /** Opens the full category tree when no suggestion fits. */
@@ -535,7 +542,7 @@ var init_selectors = __esm({
         "publier mon annonce"
       ],
       /**
-       * Logical fields only the FINAL review shows (live 2026-11: « Description de
+       * Logical fields specific to the standard FINAL review (live 2026-11: « Description de
        * l'annonce », « Prix de vente souhaité », the « Location » address combobox).
        * Any ONE of them on a step marks it final, whatever its heading says.
        */
@@ -5874,10 +5881,121 @@ var init_comparables = __esm({
   }
 });
 
-// src/field-match.ts
+// src/normalize.ts
 function normalizeText(s) {
   return String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
+var init_normalize = __esm({
+  "src/normalize.ts"() {
+    "use strict";
+  }
+});
+
+// src/real-estate.ts
+function realEstateKind(category) {
+  const name = normalizeText(category);
+  const categoryName = REAL_ESTATE_CATEGORIES.find((c) => normalizeText(c) === name);
+  if (!categoryName) return void 0;
+  return categoryName === "Ventes immobili\xE8res" ? "sale" : "rental";
+}
+function isRealEstateCategory(category) {
+  return realEstateKind(category) !== void 0;
+}
+function estateStep(map) {
+  const title = normalizeText(map.step?.title);
+  for (const step of ["start", "address", "details", "photos", "describe", "price", "contact"]) {
+    if (normalizeText(R[step]) === title) return step;
+  }
+  if (/^quel est (le|votre) (montant du )?loyer$/.test(title)) return "price";
+  return void 0;
+}
+function estateField(key) {
+  const k = normalizeText(key);
+  if (/^(classe energie|classe energetique|dpe|energy class)$/.test(k)) return "energy";
+  if (/^(classe )?ges$|^ges class$/.test(k)) return "ges";
+  if (/^taxe fonciere( annuelle)?$/.test(k)) return "propertyTax";
+  if (/^(charges (annuelles )?(de )?copropriete( annuelles)?|copropriete charges( annuelles)?)$/.test(k)) return "coproCharges";
+  if (/^(choisissez votre )?type de bien$/.test(k)) return "propertyType";
+  return void 0;
+}
+function isDpe(key) {
+  const field = estateField(key);
+  return field === "energy" || field === "ges";
+}
+function estateAttributes(attrs, kind) {
+  const values = {};
+  const grades = /* @__PURE__ */ new Map();
+  let invalid = false;
+  for (const [key, raw] of Object.entries(attrs)) {
+    const field = estateField(key);
+    const value = raw.trim();
+    if (!value) continue;
+    if (kind === "rental" && (field === "propertyTax" || field === "coproCharges")) continue;
+    if (field === "energy" || field === "ges") {
+      const grade = normalizeText(value) === normalizeText(R.noDpe) ? R.noDpe : value.toUpperCase();
+      if (grade !== R.noDpe && !/^[A-G]$/.test(grade)) invalid = true;
+      if (grades.has(field) && grades.get(field) !== grade) invalid = true;
+      grades.set(field, grade);
+      values[key] = grade;
+    } else values[key] = value;
+  }
+  const distinct = new Set(grades.values());
+  if (distinct.has(R.noDpe) && distinct.size > 1) invalid = true;
+  if (invalid) {
+    for (const key of Object.keys(values)) if (isDpe(key)) delete values[key];
+  }
+  return { values, invalid };
+}
+function isContactField(f) {
+  return [f.name, f.label, f.placeholder, f.rhfName, f.id].some(
+    (s) => /\b(e ?mail|courriel|demarche|masquer le numero)\b|^(tel|telephone|phone|mobile)$/.test(normalizeText(s))
+  );
+}
+function isRentField(f) {
+  return [f.name, f.label, f.placeholder, f.rhfName].some((s) => /\b(loyer|rent)\b/.test(normalizeText(s)));
+}
+function ambiguousRent(map) {
+  const fields = map.fields.filter((f) => f.type === "text" || f.type === "combobox");
+  return fields.filter(isRentField).length > 1 || map.fields.some((f) => [f.label, f.name, f.rhfName, f.placeholder].some((s) => /\b(charges?|provisions?|cc|hc|prix de vente)\b/.test(normalizeText(s))));
+}
+var REAL_ESTATE_CATEGORIES, ESTATE_FOOTER, WIZARD_REAL_ESTATE, R, RENT_QUESTION, DPE_WARNING;
+var init_real_estate = __esm({
+  "src/real-estate.ts"() {
+    "use strict";
+    init_normalize();
+    REAL_ESTATE_CATEGORIES = ["Ventes immobili\xE8res", "Locations", "Colocations"];
+    ESTATE_FOOTER = "En validant la diffusion de mon annonce";
+    WIZARD_REAL_ESTATE = {
+      start: "Commen\xE7ons par l'essentiel !",
+      address: "O\xF9 se situe votre bien ?",
+      addressField: "Adresse *",
+      details: "Dites-nous en plus",
+      propertyType: "Choisissez votre type de bien *",
+      condition: "\xC9tat du bien",
+      energy: "Classe \xE9nergie",
+      ges: "GES",
+      noDpe: "Non soumis au DPE",
+      photos: "Ajoutez des photos",
+      photoZone: "Cliquez et d\xE9posez un nombre illimit\xE9 de photos",
+      describe: "D\xE9crivez votre bien !",
+      titleField: "Titre de l'annonce *",
+      aiDescription: "Me proposer une description",
+      price: "Quel est votre prix ?",
+      priceField: "Votre prix de vente *",
+      propertyTax: "Taxe fonci\xE8re",
+      coproCharges: "Charges annuelles de copropri\xE9t\xE9",
+      contact: "Vos coordonn\xE9es",
+      hideNumber: "Masquer le num\xE9ro",
+      canvassing: "J'accepte d'\xEAtre d\xE9march\xE9 par un professionnel du secteur",
+      confirm: `${ESTATE_FOOTER}, j'accepte les conditions g\xE9n\xE9rales d'utilisation\u2026`
+    };
+    R = WIZARD_REAL_ESTATE;
+    RENT_QUESTION = "Ask the user which rent amount to enter and whether it includes charges. Never calculate a split.";
+    DPE_WARNING = "DPE pending or invalid: leave both empty and tell the user. Never infer \xAB Non soumis au DPE \xBB.";
+  }
+});
+
+// src/field-match.ts
 function hasWord(haystack, needle) {
   if (!haystack || !needle) return false;
   return ` ${haystack} `.includes(` ${needle} `);
@@ -5916,6 +6034,10 @@ function pickOption(options, wanted, strict) {
 }
 function pickCategoryCard(cards, wanted) {
   if (cards.length === 0) return { index: -1, guessed: true };
+  if (isRealEstateCategory(wanted)) {
+    const index = cards.findIndex((c) => normalizeText(c.name) === normalizeText(wanted) && (!c.family || normalizeText(c.family) === "immobilier"));
+    return { index, guessed: index < 0 };
+  }
   const byName = pickOption(
     cards.map((c) => c.name),
     wanted
@@ -6018,20 +6140,30 @@ function attributeLabels(key) {
 function matchFields(map, a, logical = LOGICAL_FIELDS) {
   const candidates = [];
   let order = 0;
+  const kind = realEstateKind(a.category);
+  const splitRent = kind === "rental" && ambiguousRent(map);
+  const fields = map.fields.filter((f) => !isContactField(f));
   for (const name of Object.keys(logical)) {
     const value = name === "photos" ? { value: "" } : logicalValue(a, name);
     if (!value) continue;
-    for (const field of map.fields) {
-      const s = scoreLogical(field, name, logical[name]);
+    if (kind && (name === "donation" || name === "shipping" || name === "category")) continue;
+    if (splitRent && name === "price") continue;
+    for (const field of fields) {
+      const rent = kind === "rental" && name === "price";
+      if (rent && (!isRentField(field) || !logical.price.types.includes(field.type))) continue;
+      const s = rent ? { confidence: 1, via: "label" } : scoreLogical(field, name, logical[name]);
       if (s) candidates.push({ field, target: { kind: "logical", name }, ...value, ...s, order: order++ });
     }
   }
-  const attrs = Object.entries(a.attributes ?? {});
+  const attrs = Object.entries(kind ? estateAttributes(a.attributes, kind).values : a.attributes ?? {});
   for (const [key, raw] of attrs) {
     const value = String(raw ?? "");
     if (!value) continue;
-    for (const field of map.fields) {
-      const s = scoreAttribute(field, key);
+    const special = kind && estateField(key);
+    for (const field of fields) {
+      const target = kind && (estateField(field.label) ?? estateField(field.name ?? ""));
+      if (target && target !== special) continue;
+      const s = special && target === special ? { confidence: 1, via: "label" } : scoreAttribute(field, key);
       if (s) candidates.push({ field, target: { kind: "attribute", key }, value, ...s, confidence: s.confidence - 0.01, order: order++ });
     }
   }
@@ -6055,6 +6187,9 @@ var init_field_match = __esm({
   "src/field-match.ts"() {
     "use strict";
     init_selectors();
+    init_normalize();
+    init_real_estate();
+    init_normalize();
     ADDRESS_MIN_OVERLAP = 0.6;
   }
 });
@@ -6157,9 +6292,11 @@ __export(computer_use_exports, {
   HANDOFF_FILENAME: () => HANDOFF_FILENAME,
   HANDOFF_REASONS: () => HANDOFF_REASONS,
   MY_ADS: () => MY_ADS,
+  REAL_ESTATE_CATEGORIES: () => REAL_ESTATE_CATEGORIES,
   RECORD_STATUSES: () => RECORD_STATUSES,
   SAFETY_RULES: () => SAFETY_RULES,
   WIZARD: () => WIZARD,
+  WIZARD_REAL_ESTATE: () => WIZARD_REAL_ESTATE,
   actionStartUrl: () => actionStartUrl,
   adIdFromUrl: () => adIdFromUrl,
   annonceValue: () => annonceValue,
@@ -6173,12 +6310,14 @@ __export(computer_use_exports, {
   findOnPath: () => findOnPath,
   handoffPath: () => handoffPath,
   isCuAction: () => isCuAction,
+  isRealEstateCategory: () => isRealEstateCategory,
   macAppName: () => macAppName,
   ownBrowserDrivers: () => ownBrowserDrivers,
   parseAdUrl: () => parseAdUrl,
   parseCuAction: () => parseCuAction,
   readFormSteps: () => readFormSteps,
   readHandoff: () => readHandoff,
+  realEstateWizardSteps: () => realEstateWizardSteps,
   realOpenCommand: () => realOpenCommand,
   renderActionSheet: () => renderActionSheet,
   renderCuSheet: () => renderCuSheet,
@@ -6191,6 +6330,20 @@ __export(computer_use_exports, {
 });
 import fs6 from "fs";
 import path8 from "path";
+function safetyRules(estate) {
+  const final = estate ? `\xAB ${WIZARD_REAL_ESTATE.contact} \xBB, \xAB ${WIZARD_REAL_ESTATE.confirm} \xBB` : `\xAB ${WIZARD.step3} \xBB, \xAB Je confirme l'exactitude\u2026 \xBB`;
+  return [
+    "Fill ONLY the values in this sheet (they come from annonce.md); never invent content \u2014 a missing value (the address, a required attribute) is asked to the user.",
+    `Stop on the final step (${final}): its \xAB Continuer \xBB PUBLISHES \u2014 do NOT click the final \xAB Continuer \xBB / \xAB D\xE9poser mon annonce \xBB unless the user explicitly gave the go-ahead.`,
+    `To abort: \xAB ${WIZARD.quit} \xBB \u2192 \xAB ${WIZARD.quitNoSave} \xBB (\xAB ${WIZARD.saveDraft} \xBB only if the user wants a draft).`,
+    "A DataDome captcha / \xAB V\xE9rification \xBB page is solved by the human, never by the agent: pause and ask.",
+    "Work in the user's own browser (`leboncoin open <slug> --real`), where they are already logged in: never type their password, never log in for them.",
+    "Take a screenshot before every step and check it before moving on.",
+    CLAUDE_IN_CHROME_RULE,
+    "Advanced CDP engine only: dev-browser must stay attached to the scraper window (`dev-browser --connect <port>`): never let it launch its own browser (not logged in, automation flags).",
+    "Once the ad is live, run `leboncoin record <slug> --url <ad url>` so annonce.md is updated."
+  ];
+}
 function devBrowserCommand(port) {
   return `${DEV_BROWSER_BIN} --connect ${port}`;
 }
@@ -6218,7 +6371,8 @@ function annonceValue(a, field) {
   const logical = REPORT_TO_LOGICAL[field];
   if (logical) return logicalValue(a, logical)?.value ?? null;
   const key = field.startsWith("attr:") ? field.slice(5) : field;
-  const attrs = a.attributes ?? {};
+  const kind = realEstateKind(a.category);
+  const attrs = kind ? estateAttributes(a.attributes, kind).values : a.attributes ?? {};
   if (key in attrs) return String(attrs[key]);
   const hit = Object.keys(attrs).find((k) => fold(k) === fold(key));
   return hit ? String(attrs[hit]) : null;
@@ -6309,6 +6463,11 @@ function readFormSteps(dir) {
   });
 }
 function buildCuSheet(dir, a) {
+  const kind = realEstateKind(a.category);
+  const attrs = kind && estateAttributes(a.attributes, kind);
+  const safety = safetyRules(!!kind);
+  if (attrs?.invalid) safety.push(DPE_WARNING);
+  if (kind === "rental") safety.push(`If rent is split or ambiguous, stop. ${RENT_QUESTION}`);
   return {
     slug: a.slug,
     action: "publish",
@@ -6322,19 +6481,20 @@ function buildCuSheet(dir, a) {
       price: a.price,
       zipcode: a.zipcode,
       ...a.city ? { city: a.city } : {},
-      ...a.address ? { address: a.address } : {},
+      ...a.address?.trim() ? { address: a.address.trim() } : {},
       ...a.condition ? { condition: a.condition } : {},
-      ...a.shipping !== void 0 ? { shipping: a.shipping } : {},
-      attributes: { ...a.attributes },
+      ...!kind && a.shipping !== void 0 ? { shipping: a.shipping } : {},
+      attributes: attrs?.values ?? { ...a.attributes },
       photos: resolvePhotoPaths(dir, a),
       photos_dir: path8.resolve(dir, PHOTOS_DIRNAME)
     },
     form_steps: readFormSteps(dir),
-    safety: SAFETY_RULES
+    safety
   };
 }
 function renderCuSheet(s) {
   const v = s.values;
+  const estate = isRealEstateCategory(v.category);
   const L = [`# Computer-use fill sheet \u2014 ${s.slug}`, ""];
   L.push("Generated by `leboncoin cu-sheet` from annonce.md. Fill ONLY these values, in this order, by finding each field by its visible label.");
   L.push("");
@@ -6371,7 +6531,7 @@ function renderCuSheet(s) {
   L.push("");
   const port = s.handoff?.cdp_port ?? "<port>";
   L.push("## How to drive", "");
-  for (const line of ownBrowserDrivers(`leboncoin open ${s.slug} --real`, true)) L.push(line);
+  for (const line of ownBrowserDrivers(`leboncoin open ${s.slug} --real`, true, estate)) L.push(line);
   L.push(
     `3. Advanced (CDP engine, scraper window only): dev-browser attached to it \u2014 \`${devBrowserCommand(port)}\` (port printed by \`leboncoin open --deposit\`; optional: \`npm i -g dev-browser\`). Never let it launch its own browser.`
   );
@@ -6390,14 +6550,14 @@ function renderCuSheet(s) {
   L.push("```", "");
   L.push("## 2. The deposit wizard, step by step", "");
   L.push(
-    "Three steps. Find each control by its visible label. Text fields are React inputs: click the field, then type (select all + Delete first if it holds text); prefer that over `form_input`, and always read the value back before moving on.",
+    (estate ? "Real-estate wizard (family \xAB Immobilier \xBB), seven steps. " : "Three steps. ") + "Find each control by its visible label. Text fields are React inputs: click the field, then type (select all + Delete first if it holds text); prefer that over `form_input`, and always read the value back before moving on.",
     ""
   );
-  for (const line of wizardSteps(v)) L.push(line);
+  for (const line of estate ? realEstateWizardSteps(v) : wizardSteps(v)) L.push(line);
   L.push("");
   L.push("## Photos via the file dialog", "");
   L.push(`Photos folder: ${v.photos_dir}`, "");
-  for (const line of fileDialogRecipe(v.photos.length)) L.push(line);
+  for (const line of fileDialogRecipe(v.photos.length, estate)) L.push(line);
   L.push("");
   if (s.form_steps?.length) {
     L.push("## 3. What each step shows (form-map.json)", "");
@@ -6476,7 +6636,76 @@ function wizardSteps(v) {
   L.push(`Abort cleanly: \xAB ${W.quit} \xBB opens \xAB ${W.quitModal} \xBB \u2192 \xAB ${W.quitNoSave} \xBB (or \xAB ${W.saveDraft} \xBB if the user wants a draft).`);
   return L;
 }
-function ownBrowserDrivers(openCmd, photos) {
+function realEstateWizardSteps(v) {
+  const W = WIZARD;
+  const sale = realEstateKind(v.category) === "sale";
+  const attrs = Object.entries(v.attributes);
+  const lines = [];
+  let n = 1;
+  const box = (text) => lines.push(`${n++}. [ ] ${text}`);
+  const step = (index, label) => lines.push(`### Step ${index}${index === 7 ? " (final)" : ""} \u2014 \xAB ${label} \xBB`, "");
+  const next = () => {
+    box(`Click \xAB ${W.next} \xBB.`);
+    lines.push("");
+  };
+  step(1, W.step1);
+  box(`Title: ${v.title} \u2014 in \xAB ${W.titleField} \xBB.`);
+  box(
+    `Choose exactly \xAB ${v.category} \xBB in \xAB Immobilier \xBB from the suggestions or \xAB ${W.otherCategory} \xBB. Stop if absent. Click \xAB ${W.next} \xBB only if still on this step.`
+  );
+  lines.push("");
+  step(2, WIZARD_REAL_ESTATE.address);
+  if (v.address) {
+    box(`\xAB ${WIZARD_REAL_ESTATE.addressField} \xBB: clear any prefill, type ${v.address} and click the matching suggestion. Never use \xAB ${W.geolocate} \xBB.`);
+    next();
+  } else {
+    box(
+      `\xAB ${WIZARD_REAL_ESTATE.addressField} \xBB: annonce.md has no \`address\`. STOP and ask the user for the full street address. Never invent it, never use \xAB ${W.geolocate} \xBB.`
+    );
+    lines.push("");
+  }
+  step(3, WIZARD_REAL_ESTATE.details);
+  box(
+    `Check \xAB ${WIZARD_REAL_ESTATE.propertyType} \xBB, surface, rooms and other criteria against the values below. \xAB ${WIZARD_REAL_ESTATE.condition} \xBB is optional. Look under \xAB Caract\xE9ristiques \xBB for \xAB Vendu lou\xE9 \xBB, \xAB Climatisation \xBB and similar options. Stop and ask for any missing required value.`
+  );
+  for (const [key, value] of attrs) {
+    const field = estateField(key);
+    if (field !== "propertyTax" && field !== "coproCharges") lines.push(`   - ${key} \u2192 ${value}`);
+  }
+  if (v.condition) lines.push(`   - ${WIZARD_REAL_ESTATE.condition} \u2192 ${v.condition}`);
+  box(
+    `\xAB ${WIZARD_REAL_ESTATE.energy} \xBB / \xAB ${WIZARD_REAL_ESTATE.ges} \xBB: enter only supplied A\u2013G grades or an explicitly stated \xAB ${WIZARD_REAL_ESTATE.noDpe} \xBB. For a pending DPE, leave both empty and tell the user.`
+  );
+  next();
+  step(4, WIZARD_REAL_ESTATE.photos);
+  box(`Photos (in this order): use file_upload on the hidden input in \xAB ${WIZARD_REAL_ESTATE.photoZone} \xBB or the file dialog below.`);
+  for (const photo of v.photos) lines.push(`   - ${photo}`);
+  box(`Check ${v.photos.length} thumbnail(s) and the first \xAB ${W.cover} \xBB.`);
+  next();
+  step(5, WIZARD_REAL_ESTATE.describe);
+  box(
+    `Check \xAB ${WIZARD_REAL_ESTATE.titleField} \xBB reads \xAB ${v.title} \xBB. Type the body verbatim in \xAB ${W.description} \xBB, then verify the text and character count. Do not use \xAB ${WIZARD_REAL_ESTATE.aiDescription} \xBB.`
+  );
+  lines.push("", "````text", v.description, "````", "");
+  next();
+  step(6, WIZARD_REAL_ESTATE.price);
+  if (sale) {
+    box(`\xAB ${WIZARD_REAL_ESTATE.priceField} \xBB = ${v.price} (digits only).`);
+    const amount = (name) => attrs.find(([key]) => estateField(key) === name)?.[1] ?? "(not in annonce.md: leave empty)";
+    box(`\xAB ${WIZARD_REAL_ESTATE.propertyTax} \xBB = ${amount("propertyTax")}; \xAB ${WIZARD_REAL_ESTATE.coproCharges} \xBB = ${amount("coproCharges")}.`);
+  } else {
+    box(`\xAB Loyer \xBB = ${v.price} \u20AC only for a single unambiguous rent. If the form distinguishes charges, STOP. ${RENT_QUESTION}`);
+  }
+  next();
+  step(7, WIZARD_REAL_ESTATE.contact);
+  box(`Check the prefilled email and phone. Preserve \xAB ${WIZARD_REAL_ESTATE.hideNumber} \xBB and keep \xAB ${WIZARD_REAL_ESTATE.canvassing} \xBB OFF.`);
+  box(
+    `STOP before \xAB ${W.next} \xBB: the footer reads \xAB ${WIZARD_REAL_ESTATE.confirm} \xBB \u2014 that click PUBLISHES and accepts the terms. Screenshot the whole step and click only with the user's explicit go-ahead.`
+  );
+  lines.push("", `Abort cleanly: \xAB ${W.quit} \xBB opens \xAB ${W.quitModal} \xBB \u2192 \xAB ${W.quitNoSave} \xBB (or \xAB ${W.saveDraft} \xBB if the user wants a draft).`);
+  return lines;
+}
+function ownBrowserDrivers(openCmd, photos, estate = false) {
   const L = [
     "1. Preferred: the Claude in Chrome extension, if its tools (`mcp__claude-in-chrome__*`) are available in this session. It drives the user's real, logged-in Chrome or Brave, so `open --real` is optional.",
     "   - `tabs_context_mcp`, then `tabs_create_mcp`: work in a new tab of your own, `navigate` it to the start URL, and close it at the end.",
@@ -6487,17 +6716,17 @@ function ownBrowserDrivers(openCmd, photos) {
   ];
   if (photos) {
     L.push(
-      "   - For the photos, `file_upload` on the file input's ref with the absolute paths below; never click the file input. It needs the photos folder shared with the session (e.g. a connected folder), max 10 MB per call; otherwise use desktop computer use and the file-dialog recipe below."
+      "   - For the photos, `file_upload` on the file input's ref with the absolute paths below; never click the file input. It needs the photos folder shared with the session (e.g. a connected folder), " + (estate ? "use batches of about 3.8 MB or less" : "max 10 MB per call") + "; otherwise use desktop computer use and the file-dialog recipe below."
     );
   }
   L.push(`2. Else: desktop computer use (screenshots, clicks, typing) on the window \`${openCmd}\` opened. Loop: screenshot \u2192 act \u2192 screenshot to verify.`);
   if (photos) L.push("   For the photos, use the OS file dialog (recipe below).");
   return L;
 }
-function fileDialogRecipe(count) {
+function fileDialogRecipe(count, estate = false) {
   const add = DEPOSIT.photoAddButton.textCandidates.map(quote).join(" / ");
   return [
-    `1. Click the add-photos control (\xAB ${WIZARD.photoButton} \xBB in the \xAB ${WIZARD.photoZone} \xBB zone; older labels: ${add}): the OS file dialog opens.`,
+    estate ? `1. Click the \xAB ${WIZARD_REAL_ESTATE.photoZone} \xBB zone to open the OS file dialog.` : `1. Click the add-photos control (\xAB ${WIZARD.photoButton} \xBB in the \xAB ${WIZARD.photoZone} \xBB zone; older labels: ${add}): the OS file dialog opens.`,
     "2. macOS: press Cmd+Shift+G, paste the photos folder path above, press Enter.",
     "   Linux (GTK): press Ctrl+L, type the photos folder path above, press Enter.",
     "3. Press Cmd+A (Linux: Ctrl+A) to select every photo of the folder \u2014 or Cmd/Ctrl-click only the files listed above if the folder holds others.",
@@ -6531,23 +6760,38 @@ function editChanges(dir, a) {
   const c = [
     { field: "Title", value: a.title },
     { field: "Description", value: a.description },
-    { field: "Price", value: `${a.price} \u20AC` },
-    { field: "Location", value: `${a.zipcode}${a.city ? ` ${a.city}` : ""}` }
+    { field: realEstateKind(a.category) === "rental" ? "Loyer" : "Price", value: `${a.price} \u20AC` },
+    {
+      field: "Location",
+      value: isRealEstateCategory(a.category) ? a.address?.trim() || "Keep the current address. Ask the user before changing it." : `${a.zipcode}${a.city ? ` ${a.city}` : ""}`
+    }
   ];
-  if (a.condition) c.push({ field: "Condition (\xC9tat)", value: a.condition });
+  if (a.condition) c.push({ field: isRealEstateCategory(a.category) ? WIZARD_REAL_ESTATE.condition : "Condition (\xC9tat)", value: a.condition });
   if (a.shipping !== void 0) c.push({ field: "Shipping / delivery", value: a.shipping ? "yes" : "no" });
   for (const [k, v] of Object.entries(a.attributes ?? {})) c.push({ field: k, value: String(v) });
   c.push({ field: "Photos", value: `leave them as they are unless the user asked (folder: ${path8.resolve(dir, PHOTOS_DIRNAME)})` });
   return c;
 }
 function buildActionSheet(dir, a, action) {
-  const plan = ACTION_PLANS[action];
+  const kind = realEstateKind(a.category);
+  const estateEdit = action === "edit" && kind;
+  const plan = estateEdit ? {
+    ...ACTION_PLANS.edit,
+    stop: "Stop before \xAB Valider les modifications \xBB. Screenshot the form and get explicit consent to save. On \xAB Boostez votre annonce ! \xBB, choose only \xAB Modifier sans booster mon annonce \xBB. Never pay.",
+    proof: ["the site confirms the changes or shows the updated ad awaiting moderation"]
+  } : ACTION_PLANS[action];
   const start = actionStartUrl(a, action);
   const known = Boolean(a.leboncoin_url);
   const who = `title ${quote(a.title)}, price ${a.price} \u20AC${a.leboncoin_id ? `, id ${a.leboncoin_id}` : ""}`;
   const recordStatus = action === "edit" ? a.status === "paused" ? "paused" : "published" : plan.record;
   const record = `leboncoin record ${a.slug} --url ${a.leboncoin_url ?? "<ad url>"} --status ${recordStatus}`;
   const notes = [];
+  if (estateEdit) {
+    const attrs = estateAttributes(a.attributes, estateEdit);
+    a = { ...a, attributes: attrs.values, shipping: void 0 };
+    if (attrs.invalid) notes.push(DPE_WARNING);
+    if (estateEdit === "rental") notes.push(`If rent is split or ambiguous, stop. ${RENT_QUESTION}`);
+  }
   if (!plan.allow.includes(a.status)) {
     notes.push(
       `annonce.md says status "${a.status}" (this action expects ${plan.allow.join(" or ")}): check the ad's real state in \xAB Mes annonces \xBB first, and stop if the action does not apply.`
@@ -6575,7 +6819,10 @@ function buildActionSheet(dir, a, action) {
       `Alternative \u2014 the \xAB Mes annonces \xBB list (${MANAGE.listingUrl}): open the ${tabs} tab${plan.bulk.tabs.length > 1 ? " (check both)" : ""}, ${search}, then tick ONLY this ad's checkbox \u2014 never ${quote(MY_ADS.selectAll)}. Screenshot and check that exactly one ad is ticked and that it is this one; the bulk button ${quote(plan.bulk.button)} at the top of the list then acts on it.`
     );
   }
-  if (action === "edit") {
+  if (estateEdit) {
+    steps.push("Click \xAB Modifier \xBB. Check every section on the single page against the values below. Preserve contact details and leave canvassing off.");
+    steps.push(`STOP RULE: ${plan.stop}`);
+  } else if (action === "edit") {
     steps.push("Click it: the modify form opens (the same wizard as the deposit). Screenshot it.");
     steps.push(
       "Make every field match the values below, finding each by its visible label; the category usually cannot be changed. Move through the steps with \xAB Continuer \xBB."
@@ -6775,9 +7022,11 @@ var init_computer_use = __esm({
     init_field_match();
     init_logger();
     init_markdown();
+    init_real_estate();
     init_readiness();
     init_selectors();
     init_validate();
+    init_real_estate();
     HANDOFF_FILENAME = "handoff.json";
     CU_SHEET_FILENAME = "computer-use.md";
     FORM_MAP_FILENAME = "form-map.json";
@@ -6785,7 +7034,7 @@ var init_computer_use = __esm({
     HANDOFF_REASONS = ["incomplete", "form-error", "not-published"];
     CLAUDE_IN_CHROME_RULE = "Claude in Chrome: work in a new tab and close it at the end; never trigger a native alert/confirm dialog (it freezes the extension) \u2014 if one appears, ask the user to dismiss it.";
     WIZARD = {
-      step1: "Commen\xE7ons par l'essentiel !",
+      step1: WIZARD_REAL_ESTATE.start,
       titleField: "Quel est le titre de l'annonce ?",
       suggestions: "Choisissez une cat\xE9gorie sugg\xE9r\xE9e",
       suggestion: "Choix N : cat\xE9gorie <cat\xE9gorie> dans la famille <famille>",
@@ -6815,17 +7064,7 @@ var init_computer_use = __esm({
       saveDraft: "Enregistrer le brouillon",
       quitNoSave: "Quitter sans enregistrer"
     };
-    SAFETY_RULES = [
-      "Fill ONLY the values in this sheet (they come from annonce.md); never invent content \u2014 a missing value (the address, a required attribute) is asked to the user.",
-      `Stop on the final step (\xAB ${WIZARD.step3} \xBB, \xAB Je confirme l'exactitude\u2026 \xBB): its \xAB Continuer \xBB PUBLISHES \u2014 do NOT click the final \xAB Continuer \xBB / \xAB D\xE9poser mon annonce \xBB unless the user explicitly gave the go-ahead.`,
-      `To abort: \xAB ${WIZARD.quit} \xBB \u2192 \xAB ${WIZARD.quitNoSave} \xBB (\xAB ${WIZARD.saveDraft} \xBB only if the user wants a draft).`,
-      "A DataDome captcha / \xAB V\xE9rification \xBB page is solved by the human, never by the agent: pause and ask.",
-      "Work in the user's own browser (`leboncoin open <slug> --real`), where they are already logged in: never type their password, never log in for them.",
-      "Take a screenshot before every step and check it before moving on.",
-      CLAUDE_IN_CHROME_RULE,
-      "Advanced CDP engine only: dev-browser must stay attached to the scraper window (`dev-browser --connect <port>`): never let it launch its own browser (not logged in, automation flags).",
-      "Once the ad is live, run `leboncoin record <slug> --url <ad url>` so annonce.md is updated."
-    ];
+    SAFETY_RULES = safetyRules(false);
     DEV_BROWSER_BIN = "dev-browser";
     DEV_BROWSER_INSTALL_HINT = "optional: npm i -g dev-browser for snapshot/ref driving";
     REPORT_TO_LOGICAL = {
@@ -7002,7 +7241,7 @@ async function fillField(cdp, d, value, hint, opts = {}) {
     `(async () => {
         /* fill-field */
         const norm = ${NORM_JS};
-        const pick = ${PICK_JS};
+        const pick = ${opts.exact ? "(labels, value) => labels.findIndex((l) => norm(l) === norm(value))" : PICK_JS};
         const visible = ${VISIBLE_JS};
         const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         const TYPE = ${JSON.stringify(d.type)}, VALUE = ${JSON.stringify(value)}, HINT = ${JSON.stringify(hint ?? "")};
@@ -7745,7 +7984,8 @@ async function chooseCategory(cdp, wanted, needed) {
     await delay(750);
     cards = await readCategoryCards(cdp);
   }
-  if (cards.length === 0 && needed && await clickButton(cdp, DEPOSIT.categoryTreeButton)) {
+  const needsTree = cards.length === 0 ? needed : isRealEstateCategory(wanted) && pickCategoryCard(cards, wanted).index < 0;
+  if (needsTree && await clickButton(cdp, DEPOSIT.categoryTreeButton)) {
     await delay(800);
     cards = await readCategoryCards(cdp);
   }
@@ -7766,13 +8006,17 @@ function looksLikeFinalReview(map) {
 async function isOnFinalStep(cdp, opts = {}, map) {
   const markers = opts.finalMarkers ?? DEPOSIT.finalStepMarkers;
   const buttons = opts.finalButtons ?? [DEPOSIT.publishButton];
-  if (looksLikeFinalReview(map ?? await introspectForm(cdp))) return true;
-  if (markers.length && await pageHasText(cdp, markers)) return true;
+  const current = map ?? await introspectForm(cdp);
+  if (estateStep(current) === "contact") return true;
+  if (!opts.realEstate && looksLikeFinalReview(current)) return true;
+  if (await pageHasText(cdp, [ESTATE_FOOTER, ...markers])) return true;
   for (const b of buttons) if (await hasButton(cdp, b)) return true;
   return false;
 }
 async function clickNextStep(cdp, next, opts = {}) {
-  if (await isOnFinalStep(cdp, opts)) return "final";
+  const current = await introspectForm(cdp);
+  if (await isOnFinalStep(cdp, opts, current)) return "final";
+  if (opts.realEstate && !estateStep(current)) return "no-next";
   return await clickButton(cdp, next) ? "clicked" : "no-next";
 }
 function isPaidOption(f) {
@@ -7786,8 +8030,12 @@ function blocksStep(f) {
 function describe(f) {
   return f.label || f.altLabels?.[0] || f.key;
 }
+function exactOption(target) {
+  return target.startsWith("attr:") && isDpe(target.slice(5));
+}
 function holds(f, target, value) {
   if (target === "location") return !!String(f.value ?? "").trim() && pickOption([f.value], value, { minOverlap: ADDRESS_MIN_OVERLAP }) === 0;
+  if (exactOption(target)) return normalizeText(f.value) === normalizeText(value);
   return valueAlreadySet(f, value);
 }
 function bare(label) {
@@ -7810,13 +8058,15 @@ async function fillPass(cdp, a, map, st) {
     const label = describe(m.field);
     const prior = st.fills.findIndex((f) => f.target === target);
     if (prior >= 0) st.fills.splice(prior, 1);
-    if (holds(m.field, target, m.value)) {
+    const pickAddress = target === "location" && isRealEstateCategory(a.category) && estateStep(map) === "address";
+    if (!pickAddress && holds(m.field, target, m.value)) {
       st.fills.push({ target, field: label, value: m.value, ok: true, via: m.via, detail: "prefilled", ref: m.field.ref });
       st.written.add(target);
       st.failed.delete(target);
       continue;
     }
-    const r = await fillField(cdp, m.field, m.value, m.hint, { address: target === "location" });
+    const control = pickAddress && m.field.type === "text" ? { ...m.field, type: "combobox" } : m.field;
+    const r = await fillField(cdp, control, m.value, m.hint, { address: target === "location", exact: exactOption(target) });
     st.fills.push({ target, field: label, value: m.value, ok: r.ok, via: m.via, detail: r.detail, reason: r.reason, ref: m.field.ref });
     if (r.ok) {
       st.written.add(target);
@@ -7841,7 +8091,8 @@ async function verifyPass(cdp, st, settleMs) {
   for (const f of drifted) {
     const now = map.fields.find((x) => x.ref === f.ref);
     if (!now) continue;
-    const r = await fillField(cdp, now, f.value, void 0, { address: f.target === "location" });
+    const control = f.target === "location" && estateStep(map) === "address" && now.type === "text" ? { ...now, type: "combobox" } : now;
+    const r = await fillField(cdp, control, f.value, void 0, { address: f.target === "location", exact: exactOption(f.target) });
     f.detail = r.ok ? `rewritten (the site had changed it)${r.detail ? `: ${r.detail}` : ""}` : r.detail;
     f.ok = r.ok;
     f.reason = r.reason;
@@ -7880,7 +8131,10 @@ async function settleForm(cdp, before, pollMs, expectMore = false) {
 async function runWizard(cdp, a, opts) {
   const maxSteps = opts.maxSteps ?? 15;
   const settle = opts.settleMs ?? 1500;
-  const finalOpts = { finalMarkers: opts.finalMarkers, finalButtons: opts.finalButtons };
+  const kind = realEstateKind(a.category);
+  const realEstate = !!kind && !opts.edit;
+  const estate = kind && estateAttributes(a.attributes, kind);
+  const finalOpts = { realEstate, finalMarkers: opts.finalMarkers, finalButtons: opts.finalButtons };
   const nextButton = opts.nextButton ?? DEPOSIT.nextButton;
   const result = {
     steps: [],
@@ -7889,7 +8143,7 @@ async function runWizard(cdp, a, opts) {
     expectedPhotos: opts.photos.length,
     written: [],
     failed: [],
-    unmatchedAttributes: Object.keys(a.attributes ?? {}),
+    unmatchedAttributes: Object.keys(estate?.values ?? a.attributes ?? {}),
     prefilled: []
   };
   const written = /* @__PURE__ */ new Set();
@@ -7912,6 +8166,18 @@ async function runWizard(cdp, a, opts) {
     const st = { fills: [], matchedRefs: /* @__PURE__ */ new Set(), written, failed };
     let map = await introspectForm(cdp);
     const finalAtEntry = await isOnFinalStep(cdp, finalOpts, map);
+    const step = estateStep(map);
+    const ambiguous = kind === "rental" && (step === "price" || opts.edit) && ambiguousRent(map);
+    if (ambiguous || realEstate && (finalAtEntry || !step)) {
+      const final2 = !ambiguous && step === "contact" && await pageHasText(cdp, [ESTATE_FOOTER]);
+      const unresolvedRequired2 = final2 ? map.fields.filter((f) => blocksStep(f) && !isFieldFilled(f)).map(describe) : [];
+      if (step === "contact") map = { ...map, fields: map.fields.map((field) => ({ ...field, value: "" })) };
+      result.steps.push({ index, title: map.step?.title ?? "", url, fills: [], unresolvedRequired: unresolvedRequired2, final: final2, formMap: map });
+      await opts.shotLog?.shot(cdp, `step-${String(index).padStart(2, "0")}`);
+      result.stop = final2 ? "final" : "stuck";
+      if (!final2) result.error = ambiguous ? RENT_QUESTION : "Unrecognised or conflicting real-estate step. Check the form before continuing.";
+      break;
+    }
     const unmatched = (u) => {
       result.unmatchedAttributes = result.unmatchedAttributes.filter((k) => u.includes(k));
     };
@@ -7935,13 +8201,13 @@ async function runWizard(cdp, a, opts) {
       if (result.uploadedPhotos > 0) written.add("photos");
       await delay(1500);
     }
-    const settled = await settleForm(cdp, map, Math.min(settle, 750), result.uploadedPhotos > 0 && st.fills.some((f) => f.target === "photos"));
+    const settled = await settleForm(cdp, map, Math.min(settle, 750), !realEstate && result.uploadedPhotos > 0 && st.fills.some((f) => f.target === "photos"));
     if (settled.step?.fingerprint !== map.step?.fingerprint) {
       map = settled;
       unmatched(await fillPass(cdp, a, map, st));
     }
-    if (categoryAttempts < 2 && !finalAtEntry) {
-      const allowTree = !written.has("category") && written.has("title") && !await hasButton(cdp, nextButton);
+    if (categoryAttempts < 2 && !finalAtEntry && (!kind || step === "start" && !written.has("category"))) {
+      const allowTree = !written.has("category") && written.has("title") && (realEstate || !await hasButton(cdp, nextButton));
       const chosen = await chooseCategory(cdp, a.category, allowTree);
       if (chosen) {
         categoryAttempts++;
@@ -7958,7 +8224,7 @@ async function runWizard(cdp, a, opts) {
         if (chosen.guessed) logger.warn(`Category \xAB ${a.category || "(none)"} \xBB not offered \u2014 picked the site's suggestion \xAB ${chosen.picked} \xBB. Check it.`);
         await delay(settle);
         const after = await introspectForm(cdp);
-        if (after.step?.fingerprint !== map.step?.fingerprint) {
+        if (after.step?.fingerprint !== map.step?.fingerprint && (!realEstate || estateStep(after) !== "start")) {
           result.steps.push({ index, title: map.step?.title ?? "", url, fills: st.fills, unresolvedRequired: [], final: false, formMap: map });
           await opts.shotLog?.shot(cdp, `step-${String(index).padStart(2, "0")}`);
           continue;
@@ -7969,6 +8235,15 @@ async function runWizard(cdp, a, opts) {
     for (const p of prefilledUnasked(filledMap, st.matchedRefs)) prefilled.add(p);
     const photosOk = result.uploadedPhotos > 0 || await countElements(cdp, DEPOSIT.photoThumbnails) > 0;
     const unresolvedRequired = filledMap.fields.filter((f) => blocksStep(f) && !(f.type === "file" ? photosOk : isFieldFilled(f))).map((f) => `${describe(f)} (required on the live form \u2014 ${f.requiredSource ?? "required"})`);
+    if (realEstate && step === "start" && !written.has("category")) unresolvedRequired.push(`Category \xAB ${a.category} \xBB not found in Immobilier`);
+    if (realEstate && step === "address" && !written.has("location")) unresolvedRequired.push("Adresse (pick the matching street address)");
+    if (realEstate && step === "price" && !written.has("price")) unresolvedRequired.push("Prix (confirm the amount with the user)");
+    if (estate?.invalid && filledMap.fields.some((f) => (isDpe(f.label) || isDpe(f.name ?? "")) && isFieldFilled(f))) {
+      result.steps.push({ index, title: filledMap.step?.title ?? "", url, fills: st.fills, unresolvedRequired, final: false, formMap: filledMap });
+      result.stop = "stuck";
+      result.error = "DPE is pending but the form already contains a rating. Ask the user to clear or verify it.";
+      break;
+    }
     const final = finalAtEntry || await isOnFinalStep(cdp, finalOpts, filledMap);
     result.steps.push({ index, title: filledMap.step?.title ?? "", url, fills: st.fills, unresolvedRequired, final, formMap: filledMap });
     await opts.shotLog?.shot(cdp, `step-${String(index).padStart(2, "0")}`);
@@ -8014,6 +8289,7 @@ var init_deposit_wizard = __esm({
     init_deposit_form();
     init_field_match();
     init_form_introspect();
+    init_real_estate();
     init_logger();
     init_readiness();
     init_selectors();
@@ -8050,12 +8326,16 @@ async function defaultCdpPort() {
   return config2.browser.debuggingPort || null;
 }
 async function fillForm(cdp, a, photos, shotLog, wizardOpts = {}) {
+  const kind = realEstateKind(a.category);
+  const attributes = kind && estateAttributes(a.attributes, kind);
   const wizard = await runWizard(cdp, a, { photos, shotLog, ...wizardOpts });
+  if (attributes) a = { ...a, attributes: attributes.values, shipping: void 0 };
   const written = new Set(wizard.written);
   const reached = wizard.stop === "final";
   const fields = [];
   const missing = [];
   const warnings = [];
+  if (attributes?.invalid) warnings.push(DPE_WARNING);
   for (const [logical, name, required] of REPORTED_FIELDS) {
     const hasValue = logical === "category" ? !!a.category : logicalValue(a, logical) !== null;
     if (!required && !hasValue) continue;
@@ -8149,6 +8429,7 @@ async function runPublish(annoncesDir, slug, opts = {}, deps = {}) {
   if (a.status !== "draft") {
     throw new Error(`annonce "${slug}" is "${a.status}", not "draft" \u2014 only drafts can be published`);
   }
+  requireFinishedDescription(a);
   const photos = resolvePhotoPaths(dir, a);
   if (photos.length === 0) throw new Error(`annonce "${slug}" has no photos in photos/ to upload`);
   const connect = deps.connect ?? defaultConnect3;
@@ -8226,9 +8507,13 @@ async function drive(cdp, dir, a, photos, opts) {
       );
       return { ok: false, reason: "form-error", error: `wizard stopped before the final step (${report.wizard?.stop})`, report, missing: report.missing };
     }
-    if (!await isOnFinalStep(cdp)) {
-      logger.error("The page is no longer the final review \u2014 not submitting. Review it in the browser.");
-      return { ok: false, reason: "form-error", error: "not on the final step at submit time", report, missing: report.missing };
+    const estate = !!realEstateKind(a.category);
+    const current = await introspectForm(cdp);
+    const safeToSubmit = estate ? estateStep(current) === "contact" && await pageHasText(cdp, [ESTATE_FOOTER]) && report.missing.length === 0 && readiness.ready : estateStep(current) !== "contact" && await isOnFinalStep(cdp, {}, current);
+    if (!safeToSubmit) {
+      const error = estate ? "Incomplete real-estate form or missing confirmation on \xAB Vos coordonn\xE9es \xBB" : "not on the final step at submit time";
+      logger.error(`${error} \u2014 not submitting. Review it in the browser.`);
+      return { ok: false, reason: "form-error", error, report, missing: report.missing };
     }
     logger.info("Auto-submitting (--yes)\u2026");
     const submitControl = await hasButton(cdp, DEPOSIT.publishButton) ? DEPOSIT.publishButton : DEPOSIT.nextButton;
@@ -8274,6 +8559,7 @@ var init_publish = __esm({
     init_computer_use();
     init_deposit_form();
     init_deposit_wizard();
+    init_real_estate();
     init_field_match();
     init_form_introspect();
     init_logger();
@@ -8282,6 +8568,7 @@ var init_publish = __esm({
     init_screenshot();
     init_selectors();
     init_utils();
+    init_validate();
     DEFAULT_SUBMIT_TIMEOUT_MS = 15 * 60 * 1e3;
     REPORTED_FIELDS = [
       ["category", "category", true],
@@ -8643,6 +8930,7 @@ async function withAd(annoncesDir, slug, opts, deps, cfg, stage) {
   const a = parseAnnonce(dir);
   if (!a.leboncoin_id) throw new Error(`annonce "${slug}" has no leboncoin_id \u2014 it was never published`);
   if (!cfg.allow.includes(a.status)) throw new Error(`annonce "${slug}" is "${a.status}" \u2014 expected ${cfg.allow.join(" or ")}`);
+  cfg.validate?.(a);
   if (cfg.confirm && !opts.yes) {
     const ask = deps.confirm ?? promptYesNo2;
     if (!await ask(cfg.confirm(a))) {
@@ -8734,13 +9022,13 @@ async function runReactivate(annoncesDir, slug, opts = {}, deps = {}) {
   );
 }
 async function runEdit(annoncesDir, slug, opts = {}, deps = {}) {
-  return withAd(annoncesDir, slug, opts, deps, { allow: ["published", "paused"] }, async (cdp, a, dir) => {
+  return withAd(annoncesDir, slug, opts, deps, { allow: ["published", "paused"], validate: requireFinishedDescription }, async (cdp, a, dir) => {
     if (!await clickButtonOrMenu(cdp, MANAGE.editButton, MANAGE.overflowMenu)) {
       logger.error("Edit control not found \u2014 open the ad and click \xAB Modifier \xBB manually.");
       return { ok: false, reason: "action-failed" };
     }
     await delay(2e3);
-    const report = await fillForm(cdp, a, [], void 0, { finalButtons: [MANAGE.saveButton, DEPOSIT.publishButton] });
+    const report = await fillForm(cdp, a, [], void 0, { edit: true, finalButtons: [MANAGE.saveButton, DEPOSIT.publishButton] });
     let previewPng;
     if (opts.screenshot !== false) {
       const png = path14.join(dir, "edit-preview.png");
@@ -8779,6 +9067,7 @@ var init_manage = __esm({
     init_screenshot();
     init_selectors();
     init_utils();
+    init_validate();
     TOS_REMINDER = "Reminder: automating a real account may breach Leboncoin's ToS \u2014 pace your actions and don't mass-post.";
   }
 });

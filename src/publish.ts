@@ -22,10 +22,11 @@ import { ensureLoggedIn } from "./auth";
 import type { CDPClient } from "./cdp";
 import { isOnCaptcha, waitForCaptchaResolution } from "./captcha";
 import { adIdFromUrl, settleHandoff } from "./computer-use";
-import { clickButton, currentUrl, firstAdLink, hasButton } from "./deposit-form";
+import { clickButton, currentUrl, firstAdLink, hasButton, pageHasText } from "./deposit-form";
 import { type StepFill, type WizardOptions, type WizardStop, isOnFinalStep, runWizard } from "./deposit-wizard";
+import { estateAttributes, DPE_WARNING, realEstateKind, estateStep, ESTATE_FOOTER } from "./real-estate";
 import { logicalValue, normalizeText } from "./field-match";
-import { type FormMap, writeFormMap } from "./form-introspect";
+import { type FormMap, writeFormMap, introspectForm } from "./form-introspect";
 import { logger } from "./logger";
 import { parseAnnonce, resolvePhotoPaths, writeAnnonce } from "./markdown";
 import { type PushReadiness, buildReadiness, readFormError, writeReadiness } from "./readiness";
@@ -33,6 +34,7 @@ import { ShotLog, type ShotRef, captureElement, captureScreenshot, savePageHtml 
 import { DEPOSIT, ELEMENT_TARGETS, LOGICAL_FIELDS, type LogicalFieldName } from "./selectors";
 import type { Annonce } from "./types";
 import { delay } from "./utils";
+import { requireFinishedDescription } from "./validate";
 
 export interface PublishOptions {
   /** Fill AND click publish without the manual review pause. */
@@ -142,12 +144,16 @@ export const ADDRESS_MISSING =
  * FINAL step, where it stops without submitting. Returns a FillReport.
  */
 export async function fillForm(cdp: CDPClient, a: Annonce, photos: string[], shotLog?: ShotLog, wizardOpts: Partial<WizardOptions> = {}): Promise<FillReport> {
+  const kind = realEstateKind(a.category);
+  const attributes = kind && estateAttributes(a.attributes, kind);
   const wizard = await runWizard(cdp, a, { photos, shotLog, ...wizardOpts });
+  if (attributes) a = { ...a, attributes: attributes.values, shipping: undefined };
   const written = new Set(wizard.written);
   const reached = wizard.stop === "final";
   const fields: FieldFill[] = [];
   const missing: string[] = [];
   const warnings: string[] = [];
+  if (attributes?.invalid) warnings.push(DPE_WARNING);
 
   for (const [logical, name, required] of REPORTED_FIELDS) {
     const hasValue = logical === "category" ? !!a.category : logicalValue(a, logical) !== null;
@@ -257,6 +263,7 @@ export async function runPublish(annoncesDir: string, slug: string, opts: Publis
   if (a.status !== "draft") {
     throw new Error(`annonce "${slug}" is "${a.status}", not "draft" — only drafts can be published`);
   }
+  requireFinishedDescription(a);
   const photos = resolvePhotoPaths(dir, a);
   if (photos.length === 0) throw new Error(`annonce "${slug}" has no photos in photos/ to upload`);
 
@@ -356,9 +363,15 @@ async function drive(cdp: CDPClient, dir: string, a: Annonce, photos: string[], 
       return { ok: false, reason: "form-error", error: `wizard stopped before the final step (${report.wizard?.stop})`, report, missing: report.missing };
     }
     // …and the page must STILL be that final step (read fresh, not from the report).
-    if (!(await isOnFinalStep(cdp))) {
-      logger.error("The page is no longer the final review — not submitting. Review it in the browser.");
-      return { ok: false, reason: "form-error", error: "not on the final step at submit time", report, missing: report.missing };
+    const estate = !!realEstateKind(a.category);
+    const current = await introspectForm(cdp);
+    const safeToSubmit = estate
+      ? estateStep(current) === "contact" && (await pageHasText(cdp, [ESTATE_FOOTER])) && report.missing.length === 0 && readiness.ready
+      : estateStep(current) !== "contact" && (await isOnFinalStep(cdp, {}, current));
+    if (!safeToSubmit) {
+      const error = estate ? "Incomplete real-estate form or missing confirmation on « Vos coordonnées »" : "not on the final step at submit time";
+      logger.error(`${error} — not submitting. Review it in the browser.`);
+      return { ok: false, reason: "form-error", error, report, missing: report.missing };
     }
     logger.info("Auto-submitting (--yes)…");
     const submitControl = (await hasButton(cdp, DEPOSIT.publishButton)) ? DEPOSIT.publishButton : DEPOSIT.nextButton;

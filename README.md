@@ -89,7 +89,7 @@ node scripts/leboncoin.mjs doctor                          # read-only health ch
 | `new <slug>` | Scaffold `annonces/<slug>/annonce.md` + `photos/` (a draft; `--address` = the private full street address the deposit form asks for). |
 | `comparables <slug>` | Scrape similar live listings → `comparables.json` + `comparables.md` (grounding). `--own-browser` / `--import <file>`: the same from your own browser. |
 | `validate <slug>` | Required fields, ≥1 photo, real description, `status: draft`. |
-| `cu-sheet <slug> [--action <a>]` | Computer-use sheet (`computer-use.md`, `--json`). Publish: the live 3-step wizard with each value, photo paths + file-dialog recipe, step labels, handoff resume. Other actions: start URL, how to find the ad, controls, proof of success, stop rule, `record` command. |
+| `cu-sheet <slug> [--action <a>]` | Computer-use sheet (`computer-use.md`, `--json`). Publish: the standard three steps or seven real-estate steps with each value, photo paths + file-dialog recipe, step labels, handoff resume. Other actions: start URL, how to find the ad, controls, proof of success, stop rule, `record` command. |
 | `open [<slug>] --real [--action <a>]` | Open the action's page in **your own** browser through the OS (`open -a` / `xdg-open`) — no CDP. |
 | `record <slug> --url <u> [--status <s>]` | Write back an action done by computer use (id, URL, status: `published`, `sold`, `paused`, `deleted`, `renewed`). |
 | `publish <slug>` | Advanced, CDP: fill the deposit form + upload photos in the scraper window. Semi-auto; `--yes` auto-submits. |

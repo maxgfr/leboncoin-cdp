@@ -236,3 +236,10 @@ describe("runPublish over the live wizard", () => {
     await expect(runPublish(root, "ad", {}, { connect: async () => cdp as never })).rejects.toThrow(/only drafts/);
   });
 });
+
+it("refuses an unfinished description even with --yes before connecting", async () => {
+  const { root } = setupDraft({ description: "Appartement lumineux proche tram. [TODO: DPE]" });
+  const connect = vi.fn();
+  await expect(runPublish(root, "ad", { yes: true }, { connect })).rejects.toThrow(/description.*placeholder/);
+  expect(connect).not.toHaveBeenCalled();
+});
