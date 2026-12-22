@@ -48,6 +48,10 @@ Never pass `--yes` on the user's behalf without an explicit request.
 - **Owner-only, local.** `~/.lbc-scraper` and each profile in it are created (or tightened) to
   `0700`: they hold cookies and session tokens. Nothing in it is uploaded anywhere. The CDP port
   listens on `127.0.0.1` only (`--remote-debugging-address=127.0.0.1`).
+- **Keychain.** The browser encrypts the profile's cookies with the system keychain. A profile
+  created while `HOME` is not the account's own (sandbox, CI) has no keychain to use, and macOS
+  would show a "Keychain not found" dialog: that profile gets the browser's mock keychain, for its
+  whole life. Every other profile keeps the real one, so its login survives.
 
 ## Login / session
 

@@ -7,7 +7,7 @@
  * a manually launched instance.
  */
 import { spawn, execFileSync } from "child_process";
-import { config, ensureUserDataDir, getBrowserAppName, saveCdpPort, loadCdpPort, clearCdpPort } from "./config";
+import { config, ensureUserDataDir, getBrowserAppName, keychainArgs, saveCdpPort, loadCdpPort, clearCdpPort } from "./config";
 import { logger } from "./logger";
 import { delay } from "./utils";
 import { CDPClient } from "./cdp";
@@ -203,6 +203,7 @@ export async function connectAndNavigate(targetUrl: string): Promise<CDPClient> 
       // to the network). We only ever connect through http://127.0.0.1:<port>.
       "--remote-debugging-address=127.0.0.1",
       `--user-data-dir=${userDataDir}`,
+      ...keychainArgs(userDataDir),
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-session-crashed-bubble",

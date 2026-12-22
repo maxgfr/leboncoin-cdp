@@ -870,6 +870,7 @@ __export(config_exports, {
   getBrowserAppName: () => getBrowserAppName,
   getBrowserPath: () => getBrowserPath,
   getScraperHome: () => getScraperHome,
+  keychainArgs: () => keychainArgs,
   loadBrowserChoice: () => loadBrowserChoice,
   loadCdpPort: () => loadCdpPort,
   resetScraperProfile: () => resetScraperProfile,
@@ -1049,6 +1050,9 @@ function saveBrowserChoice(chromePath) {
 function getAuthStatePath() {
   return path5.join(getScraperHome(), "auth-state.png");
 }
+function keychainArgs(profileDir) {
+  return fs2.existsSync(path5.join(profileDir, MOCK_KEYCHAIN_MARKER)) ? ["--use-mock-keychain", "--password-store=basic"] : [];
+}
 function createWrapperDataDir(realDir, key = "chrome", copy = false) {
   const wrapper = path5.join(ensureScraperHome(), perBrowser("profile", key));
   if (fs2.existsSync(path5.join(wrapper, "Default")) || fs2.existsSync(path5.join(wrapper, "Local State"))) {
@@ -1071,6 +1075,7 @@ function createWrapperDataDir(realDir, key = "chrome", copy = false) {
       console.warn(`\u26A0 Failed to copy profile, using minimal profile:`, error);
     }
   }
+  if (os2.homedir() !== os2.userInfo().homedir) fs2.writeFileSync(path5.join(wrapper, MOCK_KEYCHAIN_MARKER), "");
   const localState = {
     browser: { enabled_labs_experiments: [] },
     profile: { info_cache: {} }
@@ -1126,7 +1131,7 @@ function selectBrowser(opts) {
   if (opts.remember !== false && (opts.browser || opts.chromePath)) saveBrowserChoice(chromePath);
   return chromePath;
 }
-var BROWSER_PATHS_MACOS, BROWSER_PATHS_LINUX, PROFILE_COPY_SKIP, COPY_PROFILE_WARNING, config;
+var BROWSER_PATHS_MACOS, BROWSER_PATHS_LINUX, PROFILE_COPY_SKIP, COPY_PROFILE_WARNING, MOCK_KEYCHAIN_MARKER, config;
 var init_config = __esm({
   "src/config.ts"() {
     "use strict";
@@ -1169,6 +1174,7 @@ var init_config = __esm({
       "BrowserMetrics"
     ]);
     COPY_PROFILE_WARNING = "\u26A0 --copy-profile: the scraper now shares your real browser's Leboncoin session tokens \u2014 Leboncoin may log your real browser out. Prefer the default isolated profile (log in once by hand in the scraper window).";
+    MOCK_KEYCHAIN_MARKER = ".mock-keychain";
     config = {
       browser: {
         chromePath: detectBrowserPath(),
@@ -5358,6 +5364,7 @@ async function connectAndNavigate(targetUrl) {
       // to the network). We only ever connect through http://127.0.0.1:<port>.
       "--remote-debugging-address=127.0.0.1",
       `--user-data-dir=${userDataDir}`,
+      ...keychainArgs(userDataDir),
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-session-crashed-bubble",

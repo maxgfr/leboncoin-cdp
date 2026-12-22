@@ -7,6 +7,7 @@ import {
   ensurePrivateDir,
   ensureScraperHome,
   getBrowserPath,
+  keychainArgs,
   loadBrowserChoice,
   config,
   resetScraperProfile,
@@ -224,6 +225,44 @@ describe("per-browser profiles (Brave support)", () => {
     expect(loadBrowserChoice()).toBeNull();
     saveBrowserChoice("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser");
     expect(loadBrowserChoice()).toContain("Brave");
+  });
+});
+
+describe("keychain (a profile created under a relocated HOME has none)", () => {
+  const MOCK = ["--use-mock-keychain", "--password-store=basic"];
+  const accountHome = os.userInfo().homedir;
+  const withHome = (home: string, run: () => void) => {
+    const spy = vi.spyOn(os, "homedir").mockReturnValue(home);
+    try {
+      run();
+    } finally {
+      spy.mockRestore();
+      resetScraperProfile("chrome");
+    }
+  };
+
+  test("a new profile in the user's own HOME uses the real keychain", () => {
+    withHome(accountHome, () => expect(keychainArgs(createWrapperDataDir("/nonexistent"))).toEqual([]));
+  });
+
+  test("a new profile under another HOME gets the mock keychain, and keeps it", () => {
+    withHome("/tmp/elsewhere", () => {
+      expect(keychainArgs(createWrapperDataDir("/nonexistent"))).toEqual(MOCK);
+      vi.mocked(os.homedir).mockReturnValue(accountHome);
+      expect(keychainArgs(createWrapperDataDir("/nonexistent"))).toEqual(MOCK);
+    });
+  });
+
+  test("a profile that may hold logins never switches keychain", () => {
+    withHome(accountHome, () => {
+      createWrapperDataDir("/nonexistent");
+      vi.mocked(os.homedir).mockReturnValue("/tmp/elsewhere");
+      expect(keychainArgs(createWrapperDataDir("/nonexistent"))).toEqual([]);
+    });
+    const real = fs.mkdtempSync(path.join(os.tmpdir(), "lbc-real-"));
+    fs.writeFileSync(path.join(real, "Local State"), "{}");
+    withHome("/tmp/elsewhere", () => expect(keychainArgs(createWrapperDataDir(real, "chrome", true))).toEqual([]));
+    fs.rmSync(real, { recursive: true });
   });
 });
 

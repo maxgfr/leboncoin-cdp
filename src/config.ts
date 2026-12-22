@@ -318,6 +318,20 @@ export function getAuthStatePath(): string {
 export const COPY_PROFILE_WARNING =
   "⚠ --copy-profile: the scraper now shares your real browser's Leboncoin session tokens — Leboncoin may log your real browser out. Prefer the default isolated profile (log in once by hand in the scraper window).";
 
+/** In a profile created under a relocated HOME (sandbox, CI, an agent's temporary home). */
+const MOCK_KEYCHAIN_MARKER = ".mock-keychain";
+
+/**
+ * Keychain flags for a scraper profile. The macOS login keychain is found through
+ * HOME: launched under another one, the browser shows a "Keychain not found" dialog.
+ * A profile created there uses the browser's mock keychain, for its whole life. Any
+ * other profile keeps the real one: its cookies are encrypted with it, and would be
+ * lost (logged out) if the keychain changed.
+ */
+export function keychainArgs(profileDir: string): string[] {
+  return fs.existsSync(path.join(profileDir, MOCK_KEYCHAIN_MARKER)) ? ["--use-mock-keychain", "--password-store=basic"] : [];
+}
+
 /**
  * Create the PERSISTENT scraper profile once; subsequent runs reuse it as-is so
  * the session, cookies and settings survive between runs.
@@ -360,6 +374,7 @@ export function createWrapperDataDir(realDir: string, key = "chrome", copy = fal
   }
 
   // Fresh, isolated profile (the default)
+  if (os.homedir() !== os.userInfo().homedir) fs.writeFileSync(path.join(wrapper, MOCK_KEYCHAIN_MARKER), "");
   const localState = {
     browser: { enabled_labs_experiments: [] },
     profile: { info_cache: {} },
