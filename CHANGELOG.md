@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.7.5](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.4...v1.7.5) (2026-12-22)
+
+
+### Bug Fixes
+
+* **skill:** ship the skill in its own folder ([#297](https://github.com/maxgfr/leboncoin-cdp/issues/297)) ([a09e03f](https://github.com/maxgfr/leboncoin-cdp/commit/a09e03f431f78bd1d14a0fa00e48acba449d5628))
+
 ## [1.7.4](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.3...v1.7.4) (2026-12-22)
 
 

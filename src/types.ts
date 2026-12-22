@@ -1,4 +1,4 @@
-export const VERSION = "1.7.4";
+export const VERSION = "1.7.5";
 
 export type Ad = {
   list_id: string;
