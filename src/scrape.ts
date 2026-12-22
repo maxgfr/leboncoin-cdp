@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import { connectAndNavigate } from "./browser";
 import { readPageSnapshot } from "./page-payload";
-import { scrapeAllSearchPages, scrapeAdDetails } from "./scraper";
+import { type FailedPage, scrapeAllSearchPages, scrapeAdDetails } from "./scraper";
 import { formatDateWithTimestamp } from "./utils";
 import { normalizeSearchInput } from "./query";
 import type { Ad } from "./types";
@@ -45,7 +45,17 @@ async function loadConfigFile(configPath: string): Promise<{ query: string; outp
   }
 }
 
-export async function runScrape(args: ScrapeOptions): Promise<void> {
+export interface ScrapeResult {
+  /** False when a result page or an ad could not be read: the files then hold only part of the search. */
+  complete: boolean;
+  results: number;
+  details: number;
+  failed: FailedPage[];
+  /** The list of failures, when there are any. */
+  failedPath?: string;
+}
+
+export async function runScrape(args: ScrapeOptions): Promise<ScrapeResult> {
   // Browser selection: --browser > --chrome-path > env > remembered choice > auto-detect.
   // --reset-profile wipes that browser's scraper profile so it gets re-created
   // (fresh, or copied from the real profile with --copy-profile).
@@ -80,10 +90,15 @@ export async function runScrape(args: ScrapeOptions): Promise<void> {
 
   try {
     let buildId = "";
+    let results = 0;
+    let detailCount = 0;
+    const failed: FailedPage[] = [];
 
     if (!args.detailsOnly) {
       const searchResult = await scrapeAllSearchPages(cdp, search);
       buildId = searchResult.buildId;
+      results = searchResult.ads.length;
+      failed.push(...searchResult.failed);
       fs.mkdirSync(config.output.directory, { recursive: true });
       const outputPath = `${config.output.directory}/${outputName}.json`;
       fs.writeFileSync(outputPath, JSON.stringify(searchResult.ads, null, 2));
@@ -100,12 +115,12 @@ export async function runScrape(args: ScrapeOptions): Promise<void> {
       const resultsPath = `${config.output.directory}/${outputName}.json`;
 
       if (!fs.existsSync(resultsPath)) {
-        logger.error(`Results file not found: ${resultsPath}. Run without --details-only first.`);
-        process.exit(1);
+        throw new Error(`Results file not found: ${resultsPath}. Run without --details-only first.`);
       }
 
-      const results: Ad[] = JSON.parse(fs.readFileSync(resultsPath, "utf8"));
-      const urls = results.map((ad) => ad.url).filter(Boolean);
+      const ads: Ad[] = JSON.parse(fs.readFileSync(resultsPath, "utf8"));
+      results = ads.length;
+      const urls = ads.map((ad) => ad.url).filter(Boolean);
 
       if (urls.length > 0) {
         // --details-only: take the buildId from the current page when it has one.
@@ -117,18 +132,23 @@ export async function runScrape(args: ScrapeOptions): Promise<void> {
         const detailsPath = `${config.output.directory}/details_${outputName}.json`;
         fs.writeFileSync(detailsPath, JSON.stringify(details.success, null, 2));
         logger.success(`Saved ${details.success.length} ad details to ${detailsPath}`);
-
-        if (details.failed.length > 0) {
-          const failedPath = `${config.output.directory}/failed_${outputName}.json`;
-          fs.writeFileSync(failedPath, JSON.stringify(details.failed, null, 2));
-          logger.warn(`${details.failed.length} pages failed — see ${failedPath}`);
-        }
+        detailCount = details.success.length;
+        failed.push(...details.failed);
       } else {
         logger.warn("No URLs found in results file");
       }
     }
 
+    const failedPath = `${config.output.directory}/failed_${outputName}.json`;
+    if (failed.length > 0) {
+      fs.writeFileSync(failedPath, JSON.stringify(failed, null, 2));
+      logger.error(`Partial scrape: ${failed.length} page(s) could not be read — see ${failedPath}`);
+      return { complete: false, results, details: detailCount, failed, failedPath };
+    }
+    // A list left by a previous partial run under the same name would contradict this one.
+    fs.rmSync(failedPath, { force: true });
     logger.success("All tasks completed successfully");
+    return { complete: true, results, details: detailCount, failed };
   } finally {
     cdp.disconnect();
   }

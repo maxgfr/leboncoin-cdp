@@ -90,7 +90,9 @@ async function fetchAdDataRoute(cdp: CDPClient, buildId: string, adPath: string)
 /** Navigate to a URL, handling CAPTCHA if it appears. */
 async function navigateWithCaptchaHandling(cdp: CDPClient, url: string): Promise<void> {
   await cdp.send("Page.enable");
-  await cdp.send("Page.navigate", { url });
+  // A failed navigation can leave the previous page in place: reading it would count its ads twice.
+  const nav = await cdp.send("Page.navigate", { url });
+  if (nav?.errorText) throw new Error(`NAVIGATION_FAILED: ${nav.errorText}`);
   await waitForPageReady(cdp);
   await delay(2_000);
 
@@ -100,8 +102,16 @@ async function navigateWithCaptchaHandling(cdp: CDPClient, url: string): Promise
   }
 }
 
+/** A page (of results, or one ad) that could not be read. */
+export interface FailedPage {
+  url: string;
+  error: string;
+}
+
 export interface SearchScrape {
   ads: Ad[];
+  /** Result pages that could not be read: when there are any, `ads` is only part of the search. */
+  failed: FailedPage[];
   buildId: string;
   query: string;
   /** Where page 1 was read from (next-data / json-script / network / dom-links). */
@@ -141,6 +151,7 @@ export async function scrapeAllSearchPages(cdp: CDPClient, search: NormalizedSea
 
   const firstPage = processSearchData(payload);
   const allAds = [...firstPage.results];
+  const failed: FailedPage[] = [];
 
   // Cap pages: Leboncoin limits search pagination, the user may request fewer
   // via --max-pages, and a misread total must never trigger millions of requests.
@@ -166,6 +177,10 @@ export async function scrapeAllSearchPages(cdp: CDPClient, search: NormalizedSea
     await delay(config.scraping.rateLimit + Math.floor(Math.random() * 2_000));
     logger.progress(i - 1, nbPages, `Page ${i}/${nbPages}`);
     const pageUrl = `${config.api.baseUrl}/recherche?${query}&page=${i}`;
+    const readByNavigation = async () => {
+      await navigateWithCaptchaHandling(cdp, pageUrl);
+      allAds.push(...processSearchData((await readSearchPage(cdp)).payload).results);
+    };
 
     try {
       if (useDataRoute) {
@@ -178,28 +193,33 @@ export async function scrapeAllSearchPages(cdp: CDPClient, search: NormalizedSea
           useDataRoute = false;
         }
       }
-      await navigateWithCaptchaHandling(cdp, pageUrl);
-      allAds.push(...processSearchData((await readSearchPage(cdp)).payload).results);
-    } catch (error: any) {
+      await readByNavigation();
+    } catch (first: any) {
+      let error = first;
       if (error.message?.includes("BLOCKED") || error.message?.includes("CAPTCHA")) {
-        await navigateWithCaptchaHandling(cdp, pageUrl);
-        allAds.push(...processSearchData((await readSearchPage(cdp)).payload).results);
-      } else {
-        logger.error(`Failed page ${i}: ${error.message}`);
+        // Visit the page to clear the CAPTCHA, once. The pages already read are kept whatever happens.
+        try {
+          await readByNavigation();
+          continue;
+        } catch (second: any) {
+          error = second;
+        }
       }
+      failed.push({ url: pageUrl, error: error?.message ?? String(error) });
+      logger.error(`Failed page ${i}: ${error?.message ?? error}`);
     }
   }
 
   if (nbPages > 1) logger.progress(nbPages, nbPages);
   logger.endTask();
-  return { ads: allAds, buildId, query, source: first.source, rawFirstPage: payload };
+  return { ads: allAds, failed, buildId, query, source: first.source, rawFirstPage: payload };
 }
 
 /** Scrape individual ad detail pages (data route, else the ad page itself). */
-export async function scrapeAdDetails(cdp: CDPClient, urls: string[], buildId: string): Promise<{ success: Ad[]; failed: { url: string; error: string }[] }> {
+export async function scrapeAdDetails(cdp: CDPClient, urls: string[], buildId: string): Promise<{ success: Ad[]; failed: FailedPage[] }> {
   logger.startTask(`Scraping ${urls.length} ad details`);
 
-  const result: { success: Ad[]; failed: { url: string; error: string }[] } = { success: [], failed: [] };
+  const result: { success: Ad[]; failed: FailedPage[] } = { success: [], failed: [] };
   const retried = new Set<number>();
 
   for (let i = 0; i < urls.length; i++) {
