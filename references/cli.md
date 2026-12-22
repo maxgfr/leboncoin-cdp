@@ -119,7 +119,9 @@ content, never clicked past). Writes `annonces/<slug>/`: `publish-preview.png` (
 `form-map.json` (`{ steps: [...] }` — every control per step, required + why, options, and the
 `fills` made), and `push-readiness.json` (`{ ready, checks[], blockers[], handoff }`, incl.
 `final-step` — **Read it first**). Then:
-- **default (semi-auto)**: wait for the user to review the final step and submit it.
+- **default (semi-auto)**: wait for the user to review the final step and submit it: up to 15 min
+  (`--timeout-submit`), or until the tab is closed. Run it in the background, or with a short
+  timeout, when nobody is at the browser.
 - `--diagnostic` — walk + screenshot + save the HTML (`publish-preview.html`) + print the field
   report; **never submits**. `--json` returns the `FillReport` (`{ fields, missing, warnings,
   wizard: { stop, steps }, uploadedPhotos, expectedPhotos, formMapSteps }`).

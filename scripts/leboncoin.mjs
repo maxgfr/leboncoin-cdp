@@ -5119,12 +5119,20 @@ var init_cdp = __esm({
           });
         });
       }
+      /** True once the tab or the browser was closed: nothing more can be read from it. */
+      get closed() {
+        return this.ws.readyState !== wrapper_default.OPEN;
+      }
       /**
        * Send a CDP command and wait for the response.
        */
       send(method, params = {}, timeoutMs = 6e4) {
         const id = ++this.nextId;
         return new Promise((resolve2, reject) => {
+          if (this.closed) {
+            reject(new Error("WebSocket closed"));
+            return;
+          }
           const timer = setTimeout(() => {
             this.pending.delete(id);
             reject(new Error(`CDP command timeout: ${method} (${timeoutMs}ms)`));
@@ -5213,6 +5221,7 @@ async function waitForCaptchaResolution(cdp, timeoutMs = CAPTCHA_TIMEOUT_MS) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     await delay(3e3);
+    if (cdp.closed) return false;
     if (await isClear(cdp)) {
       logger.success("CAPTCHA resolved \u2014 resuming");
       await delay(1500);
@@ -7860,6 +7869,10 @@ async function runAuth(opts = {}, deps = {}) {
       const start = Date.now();
       while (Date.now() - start < timeout) {
         await delay(POLL_INTERVAL_MS);
+        if (cdp.closed) {
+          logger.warn("The browser window was closed before the login was seen.");
+          break;
+        }
         state = await checkLogin(cdp);
         if (state.loggedIn) break;
       }
@@ -8621,6 +8634,7 @@ async function waitForPublished(cdp, timeoutMs) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     await delay(2e3);
+    if (cdp.closed) return null;
     if (await isOnCaptcha(cdp)) {
       await waitForCaptchaResolution(cdp);
       continue;
@@ -8716,6 +8730,7 @@ async function drive(cdp, dir, a, photos, opts) {
     logger.info("Dry run \u2014 form filled, nothing submitted.");
     return { ok: false, reason: "dry-run", report, missing: report.missing };
   }
+  const timeoutMs = opts.timeoutSubmitMs ?? DEFAULT_SUBMIT_TIMEOUT_MS;
   if (opts.yes) {
     if (report.wizard?.stop !== "final") {
       logger.error(
@@ -8748,11 +8763,13 @@ async function drive(cdp, dir, a, photos, opts) {
     logger.warn(
       report.wizard?.stop === "final" ? "Form prefilled up to the final review. Check it in the browser and submit it yourself (the last \xAB Continuer \xBB / \xAB D\xE9poser \xBB)." : `Form prefilled up to \xAB ${report.formMap?.step?.title ?? "the current step"} \xBB \u2014 finish the remaining steps and submit in the browser yourself.`
     );
-    logger.info("Waiting for you to publish\u2026");
+    logger.info(`Waiting up to ${Math.ceil(timeoutMs / 6e4)} min for you to publish (--timeout-submit <ms>)\u2026`);
   }
-  const published = await waitForPublished(cdp, opts.timeoutSubmitMs ?? DEFAULT_SUBMIT_TIMEOUT_MS);
+  const published = await waitForPublished(cdp, timeoutMs);
   if (!published) {
-    logger.warn("Did not detect a published ad before the timeout.");
+    logger.warn(
+      cdp.closed ? "The browser tab was closed before a published ad was seen. If you did publish it, run `record` with its URL." : "Did not detect a published ad before the timeout."
+    );
     report.shots = shotLog.entries();
     return { ok: false, reason: "not-published", report, missing: report.missing };
   }

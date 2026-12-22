@@ -101,6 +101,16 @@ describe("runPublish over the live wizard", () => {
     expect(parseAnnonce(dir).status).toBe("draft");
   });
 
+  it("stops waiting for the user when the browser tab is closed", async () => {
+    const { dir, root } = setupDraft();
+    const { cdp, state } = liveSite();
+    // Closed once the form is filled: with the default 15 min timeout, only that can end the wait.
+    Object.defineProperty(cdp, "closed", { get: () => state.page === "step3" });
+    const res = await runPublish(root, "ad", {}, { connect: async () => cdp as never });
+    expect(res.reason).toBe("not-published");
+    expect(parseAnnonce(dir).status).toBe("draft");
+  });
+
   it("--diagnostic fills + screenshots + saves HTML + reports missing, without submitting", async () => {
     const { dir, root } = setupDraft({ address: undefined });
     const { cdp, state } = liveSite();

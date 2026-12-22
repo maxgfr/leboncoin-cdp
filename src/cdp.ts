@@ -74,12 +74,22 @@ export class CDPClient {
     });
   }
 
+  /** True once the tab or the browser was closed: nothing more can be read from it. */
+  get closed(): boolean {
+    return this.ws.readyState !== WebSocket.OPEN;
+  }
+
   /**
    * Send a CDP command and wait for the response.
    */
   send(method: string, params: Record<string, any> = {}, timeoutMs = 60_000): Promise<any> {
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
+      // A closed socket never answers: without this, each command waits for its timeout.
+      if (this.closed) {
+        reject(new Error("WebSocket closed"));
+        return;
+      }
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`CDP command timeout: ${method} (${timeoutMs}ms)`));

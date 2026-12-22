@@ -238,6 +238,7 @@ async function waitForPublished(cdp: CDPClient, timeoutMs: number): Promise<{ ur
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     await delay(2_000);
+    if (cdp.closed) return null;
     if (await isOnCaptcha(cdp)) {
       await waitForCaptchaResolution(cdp);
       continue;
@@ -353,6 +354,7 @@ async function drive(cdp: CDPClient, dir: string, a: Annonce, photos: string[], 
     return { ok: false, reason: "dry-run", report, missing: report.missing };
   }
 
+  const timeoutMs = opts.timeoutSubmitMs ?? DEFAULT_SUBMIT_TIMEOUT_MS;
   if (opts.yes) {
     // Only ever submit from the wizard's FINAL step — never from a step whose
     // « Continuer » merely moves on (or from a page we did not recognise).
@@ -393,12 +395,16 @@ async function drive(cdp: CDPClient, dir: string, a: Annonce, photos: string[], 
         ? "Form prefilled up to the final review. Check it in the browser and submit it yourself (the last « Continuer » / « Déposer »)."
         : `Form prefilled up to « ${report.formMap?.step?.title ?? "the current step"} » — finish the remaining steps and submit in the browser yourself.`,
     );
-    logger.info("Waiting for you to publish…");
+    logger.info(`Waiting up to ${Math.ceil(timeoutMs / 60_000)} min for you to publish (--timeout-submit <ms>)…`);
   }
 
-  const published = await waitForPublished(cdp, opts.timeoutSubmitMs ?? DEFAULT_SUBMIT_TIMEOUT_MS);
+  const published = await waitForPublished(cdp, timeoutMs);
   if (!published) {
-    logger.warn("Did not detect a published ad before the timeout.");
+    logger.warn(
+      cdp.closed
+        ? "The browser tab was closed before a published ad was seen. If you did publish it, run `record` with its URL."
+        : "Did not detect a published ad before the timeout.",
+    );
     report.shots = shotLog.entries();
     return { ok: false, reason: "not-published", report, missing: report.missing };
   }

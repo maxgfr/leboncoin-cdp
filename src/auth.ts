@@ -202,6 +202,10 @@ export async function runAuth(opts: AuthOptions = {}, deps: Partial<AuthDeps> = 
       const start = Date.now();
       while (Date.now() - start < timeout) {
         await delay(POLL_INTERVAL_MS);
+        if (cdp.closed) {
+          logger.warn("The browser window was closed before the login was seen.");
+          break;
+        }
         state = await checkLogin(cdp);
         if (state.loggedIn) break;
       }

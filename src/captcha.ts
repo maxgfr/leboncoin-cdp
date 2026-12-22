@@ -43,6 +43,7 @@ export async function waitForCaptchaResolution(cdp: CDPClient, timeoutMs = CAPTC
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     await delay(3_000);
+    if (cdp.closed) return false;
     if (await isClear(cdp)) {
       logger.success("CAPTCHA resolved — resuming");
       await delay(1_500);
