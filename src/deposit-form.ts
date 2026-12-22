@@ -18,9 +18,9 @@ import type { ButtonSelector } from "./selectors";
 import { delay } from "./utils";
 
 /** In-page text normalizer, identical to field-match.ts normalizeText. */
-const NORM_JS = `(s) => String(s == null ? '' : s).normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()`;
+export const NORM_JS = `(s) => String(s == null ? '' : s).normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()`;
 /** In-page visibility test (layout box present, not aria-hidden). */
-const VISIBLE_JS = `(el) => !!el && el.getAttribute('aria-hidden') !== 'true' && !!(el.offsetParent !== null || (el.getClientRects && el.getClientRects().length))`;
+export const VISIBLE_JS = `(el) => !!el && el.getAttribute('aria-hidden') !== 'true' && !!(el.offsetParent !== null || (el.getClientRects && el.getClientRects().length))`;
 /** In-page option picker, identical tiers to field-match.ts pickOption (`minOverlap` > 0 = its `strict` mode). */
 const PICK_JS = `(labels, wanted, minOverlap) => {
   const n = ${NORM_JS};
@@ -155,18 +155,6 @@ export async function hasButton(cdp: CDPClient, button: ButtonSelector): Promise
 }
 
 /**
- * Click `button`; if it is not visible, open an overflow menu (« … », « Plus
- * d'actions », any `aria-haspopup` trigger) and try again. Per-ad management
- * controls often hide in such menus.
- */
-export async function clickButtonOrMenu(cdp: CDPClient, button: ButtonSelector, menu: ButtonSelector, waitMs = 600): Promise<boolean> {
-  if (await clickButton(cdp, button)) return true;
-  if (!(await clickButton(cdp, menu))) return false;
-  await delay(waitMs);
-  return clickButton(cdp, button);
-}
-
-/**
  * Pick an option from an open autocomplete dropdown — the best match for
  * `label`, else the first option. Used for zipcode→city on legacy forms.
  */
@@ -255,7 +243,10 @@ export async function fillField(cdp: CDPClient, d: FieldDescriptor, value: strin
           if (el.focus) el.focus();
           setVal(el, VALUE);
           el.dispatchEvent(new Event('blur', { bubbles: true }));
-          return norm(el.value) === norm(VALUE) ? { ok: true, detail: el.value } : { ok: false, reason: 'not-applied', detail: el.value };
+          // A masked amount (« 259 000 € ») is the number we typed.
+          const amount = (s) => (/\\d/.test(s) ? Number(s.replace(/[\\s€]/g, '').replace(',', '.')) : NaN);
+          const same = norm(el.value) === norm(VALUE) || (/^\\d+(\\.\\d+)?$/.test(VALUE) && amount(el.value) === Number(VALUE));
+          return same ? { ok: true, detail: el.value } : { ok: false, reason: 'not-applied', detail: el.value };
         }
         if (TYPE === 'textarea') {
           // Replaces whatever is there (live 2026-11: Leboncoin's own AI description).
@@ -393,9 +384,27 @@ export async function currentUrl(cdp: CDPClient): Promise<string> {
   return cdp.evaluate<string>("location.href", false).catch(() => "");
 }
 
-/** Read the first /ad/ link href on the page (used to recover a new ad URL). */
-export async function firstAdLink(cdp: CDPClient): Promise<string> {
-  return cdp.evaluate<string>(`(() => { const a = document.querySelector('a[href*="/ad/"]'); return a ? a.href : ''; })()`, false).catch(() => "");
+/** Every ad the page links to, with the text of its card (the link itself when it stands alone). */
+export async function adLinks(cdp: CDPClient): Promise<{ url: string; text: string }[]> {
+  const links = await cdp
+    .evaluate<{ url: string; text: string }[]>(
+      `(() => Array.from(document.querySelectorAll('a[href*="/ad/"]')).map((a) => {
+        const card = a.closest('li, article, [role="listitem"], [role="article"]');
+        const own = card && new Set(Array.from(card.querySelectorAll('a[href*="/ad/"]')).map((x) => x.href)).size === 1 ? card : a;
+        return { url: a.href, text: ((own.innerText || own.textContent || '') + ' ' + (a.getAttribute('aria-label') || '')).slice(0, 600) };
+      }))()`,
+      false,
+    )
+    .catch(() => []);
+  return Array.isArray(links) ? links : [];
+}
+
+/** The page's own name: its headings and its document title. */
+export async function pageHeadings(cdp: CDPClient): Promise<string[]> {
+  const names = await cdp
+    .evaluate<string[]>(`(() => [document.title].concat(Array.from(document.querySelectorAll('h1')).map((h) => h.innerText || h.textContent || '')))()`, false)
+    .catch(() => []);
+  return Array.isArray(names) ? names : [];
 }
 
 /**

@@ -16,6 +16,7 @@ import { findSearchPayload, processSearchData } from "./exploit";
 import { parseAnnonce } from "./markdown";
 import { normalizeSearchInput } from "./query";
 import { BASE_URL } from "./selectors";
+import { shellCommand } from "./shell";
 
 /** Where the agent saves the snippet's result (a suggestion; any path works). */
 export const OWN_BROWSER_FILENAME = "comparables-browser.json";
@@ -60,7 +61,7 @@ export function ownBrowserComparables(annoncesDir: string, slug: string, query?:
     url: normalizeSearchInput(raw, BASE_URL).navigateUrl,
     snippet: OWN_BROWSER_SNIPPET,
     save_to: saveTo,
-    import: `leboncoin comparables ${slug} --import ${saveTo}`,
+    import: shellCommand("leboncoin", "comparables", slug, "--import", saveTo),
   };
 }
 

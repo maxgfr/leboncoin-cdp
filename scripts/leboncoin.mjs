@@ -40,6 +40,25 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
+// src/price.ts
+function parsePrice(raw) {
+  const text = raw.replace(SPACES, " ").trim().replace(/^€ ?/, "").replace(/ ?(?:€|eur|euros?)$/i, "");
+  const m = text.match(WHOLE);
+  if (!m) return null;
+  const [, whole = "", group, decimal, cents] = m;
+  if (group && group === decimal) return null;
+  const n = Number(`${whole.replace(/\D/g, "")}.${cents ?? "0"}`);
+  return Number.isSafeInteger(Math.trunc(n)) ? n : null;
+}
+var SPACES, WHOLE;
+var init_price = __esm({
+  "src/price.ts"() {
+    "use strict";
+    SPACES = /[\s\u00a0\u2007\u2009\u202f]+/g;
+    WHOLE = /^(\d+|[1-9]\d{0,2}(?:([ .,'’])\d{3})(?:\2\d{3})*)(?:([.,])(\d{1,2}))?$/;
+  }
+});
+
 // src/markdown.ts
 import fs from "fs";
 import path from "path";
@@ -87,12 +106,29 @@ function parseScalar(s) {
   const t = s.trim();
   if (t === "true") return true;
   if (t === "false") return false;
-  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+  if (/^-?\d+(\.\d+)?$/.test(t) && String(Number(t)) === t) return Number(t);
   return unquote(t);
 }
+function parseFlowList(s) {
+  if (!s.startsWith("[") || !s.endsWith("]")) return null;
+  const inner = s.slice(1, -1).trim();
+  if (!inner) return [];
+  const item = /\s*("(?:[^"\\]|\\["\\])*"|'(?:[^']|'')*'|[^\s"'[\]{},#&*!|>%@`][^"'[\]{},#]*)\s*(,|$)/y;
+  const out = [];
+  while (item.lastIndex < inner.length) {
+    const m = item.exec(inner);
+    if (!m) return null;
+    out.push(unquote(m[1].trim()));
+    if (m[2] === "") break;
+  }
+  return out;
+}
 function parseFrontmatter(fm) {
-  const out = {};
+  const out = /* @__PURE__ */ Object.create(null);
   const lines = fm.split("\n");
+  const bad = (at, why) => {
+    throw new Error(`annonce.md: ${why} (frontmatter line ${at + 1}: "${(lines[at] ?? "").trim()}")`);
+  };
   let i = 0;
   while (i < lines.length) {
     const line = lines[i] ?? "";
@@ -101,41 +137,41 @@ function parseFrontmatter(fm) {
       continue;
     }
     const m = line.match(/^([A-Za-z_][\w-]*):(.*)$/);
-    if (!m) {
-      i++;
+    if (!m) return bad(i, "unsupported syntax, expected `key: value`");
+    const key = m[1];
+    if (key in out) bad(i, `\`${key}\` is set twice`);
+    const rest = stripComment(m[2] ?? "");
+    const at = i++;
+    if (rest !== "") {
+      const list = key === "photos" || rest === "[]" ? parseFlowList(rest) : null;
+      if (list) out[key] = list;
+      else if (rest === "{}") out[key] = {};
+      else if (/^[|>][-+\d]*$/.test(rest)) bad(at, `multi-line values are not supported (\`${key}\`)`);
+      else out[key] = parseScalar(rest);
       continue;
     }
-    const key = m[1];
-    const rest = stripComment(m[2] ?? "");
-    if (rest === "") {
-      const block = [];
-      let j = i + 1;
-      while (j < lines.length && /^\s+\S/.test(lines[j] ?? "")) {
-        if (!isCommentLine(lines[j])) block.push(lines[j]);
-        j++;
-      }
-      if (block.length && block[0].trimStart().startsWith("- ")) {
-        out[key] = block.map((b) => String(parseScalar(stripComment(b.trim().replace(/^-\s*/, "")))));
-      } else if (block.length) {
-        const map = {};
-        for (const b of block) {
-          const bm = b.trim().match(/^(.+?):\s*(.*)$/);
-          if (bm) map[unquote(bm[1].trim())] = String(parseScalar(stripComment(bm[2])));
-        }
-        out[key] = map;
-      } else {
-        out[key] = "";
-      }
-      i = j;
-    } else if (rest === "[]") {
-      out[key] = [];
-      i++;
-    } else if (rest === "{}") {
-      out[key] = {};
-      i++;
+    const block = [];
+    for (; i < lines.length; i++) {
+      const l = lines[i];
+      if (!l.trim() || isCommentLine(l)) continue;
+      if (!/^\s/.test(l) && !/^-(\s|$)/.test(l)) break;
+      block.push({ text: l.trim(), at: i });
+    }
+    const first = block[0];
+    if (!first) out[key] = "";
+    else if (/^-(\s|$)/.test(first.text)) {
+      out[key] = block.map((b) => {
+        if (!/^-\s/.test(b.text)) bad(b.at, `expected \`- item\` in the \`${key}\` list`);
+        return String(parseScalar(stripComment(b.text.slice(1))));
+      });
     } else {
-      out[key] = parseScalar(rest);
-      i++;
+      const map = {};
+      for (const b of block) {
+        const bm = b.text.match(/^("(?:[^"\\]|\\.)*"|.+?):\s*(.*)$/);
+        if (!bm) return bad(b.at, `expected \`name: value\` under \`${key}\``);
+        map[unquote(bm[1].trim())] = String(parseScalar(stripComment(bm[2] ?? "")));
+      }
+      out[key] = map;
     }
   }
   return out;
@@ -148,27 +184,49 @@ function optStr(v) {
   return s === "" ? void 0 : s;
 }
 function normStatus(v) {
+  if (v === void 0 || v === "") return "draft";
   const s = str(v);
-  return STATUSES.includes(s) ? s : "draft";
+  if (!STATUSES.includes(s)) throw new Error(`annonce.md: unknown status "${str(v)}" (expected ${STATUSES.join(", ")})`);
+  return s;
+}
+function priceOf(v) {
+  const raw = str(v).trim();
+  if (!raw && typeof v !== "object") return 0;
+  const price = parsePrice(raw);
+  if (price === null) throw new Error(`annonce.md: price "${raw}" is not an amount in euros (650, 259 000 \u20AC, 1.250,50)`);
+  return price;
+}
+function photoList(v) {
+  if (v === void 0 || v === "") return [];
+  if (!Array.isArray(v) || v.some((p) => !p.trim())) {
+    throw new Error(
+      "annonce.md: `photos` must be a list of file names: `photos: [front.jpg, back.jpg]`, or one `- front.jpg` per line (`[]` = every image in photos/)"
+    );
+  }
+  return v;
+}
+function attributeMap(v) {
+  if (v === void 0 || v === "") return {};
+  if (typeof v !== "object" || Array.isArray(v)) throw new Error("annonce.md: `attributes` must hold one indented `name: value` per line");
+  return v;
 }
 function parseAnnonce(dir) {
   const file = path.join(dir, ANNONCE_FILENAME);
   const raw = fs.readFileSync(file, "utf8");
   const { fm, body } = splitFrontmatter(raw);
   const f = parseFrontmatter(fm);
-  const priceNum = typeof f.price === "number" ? f.price : Number(str(f.price)) || 0;
   return {
     slug: path.basename(path.resolve(dir)),
     title: str(f.title),
     category: str(f.category),
-    price: priceNum,
+    price: priceOf(f.price),
     zipcode: str(f.zipcode),
     city: optStr(f.city),
     address: optStr(f.address),
     condition: optStr(f.condition),
     shipping: f.shipping === true ? true : f.shipping === false ? false : void 0,
-    attributes: f.attributes && typeof f.attributes === "object" && !Array.isArray(f.attributes) ? f.attributes : {},
-    photos: Array.isArray(f.photos) ? f.photos.map(String) : [],
+    attributes: attributeMap(f.attributes),
+    photos: photoList(f.photos),
     status: normStatus(f.status),
     leboncoin_id: optStr(f.leboncoin_id),
     leboncoin_url: optStr(f.leboncoin_url),
@@ -253,8 +311,24 @@ function listPhotoFiles(dir) {
   if (!fs.existsSync(pdir)) return [];
   return fs.readdirSync(pdir).filter((f) => PHOTO_EXTS.has(path.extname(f).toLowerCase())).sort();
 }
+function photoProblem(dir, name) {
+  if (!listPhotoFiles(dir).includes(name)) return `listed photo not found in photos/: ${name}`;
+  try {
+    const real = fs.realpathSync(path.join(dir, PHOTOS_DIRNAME, name));
+    if (!real.startsWith(fs.realpathSync(dir) + path.sep)) return `photo is a link to a file outside the listing folder: ${name}`;
+    if (!fs.statSync(real).isFile()) return `photo is not a file: ${name}`;
+    fs.accessSync(real, fs.constants.R_OK);
+    return null;
+  } catch {
+    return `photo cannot be read: ${name}`;
+  }
+}
 function resolvePhotoPaths(dir, a) {
   const names = a.photos?.length ? a.photos : listPhotoFiles(dir);
+  for (const n of names) {
+    const problem = photoProblem(dir, n);
+    if (problem) throw new Error(`annonce "${a.slug}": ${problem}`);
+  }
   return names.map((n) => path.resolve(dir, PHOTOS_DIRNAME, n));
 }
 function listAnnonces(root) {
@@ -271,7 +345,9 @@ function listAnnonces(root) {
     if (isDir && fs.existsSync(path.join(dir, ANNONCE_FILENAME))) {
       try {
         out.push(parseAnnonce(dir));
-      } catch {
+      } catch (e) {
+        process.stderr.write(`leboncoin: skipped ${name}: ${e.message}
+`);
       }
     }
   }
@@ -281,12 +357,26 @@ var ANNONCE_FILENAME, PHOTOS_DIRNAME, PLACEHOLDER_BODY, PHOTO_EXTS, STATUSES, is
 var init_markdown = __esm({
   "src/markdown.ts"() {
     "use strict";
+    init_price();
     ANNONCE_FILENAME = "annonce.md";
     PHOTOS_DIRNAME = "photos";
     PLACEHOLDER_BODY = "<!-- D\xE9cris ton article ici (\xE9tat, d\xE9tails, raison de la vente\u2026). L'IA am\xE9liorera ce texte. -->";
     PHOTO_EXTS = /* @__PURE__ */ new Set([".jpg", ".jpeg", ".png", ".webp"]);
     STATUSES = ["draft", "published", "deleted", "sold", "paused"];
     isCommentLine = (l) => l.trimStart().startsWith("#");
+  }
+});
+
+// src/shell.ts
+function shellArg(value) {
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+function shellCommand(...args) {
+  return args.map(shellArg).join(" ");
+}
+var init_shell = __esm({
+  "src/shell.ts"() {
+    "use strict";
   }
 });
 
@@ -315,7 +405,9 @@ function validateAnnonce(dir) {
   else if (title.length > TITLE_MAX) warnings.push({ field: "title", message: `title is long (${title.length} > ${TITLE_MAX}); Leboncoin may truncate it` });
   if (!a.category.trim()) issues.push({ field: "category", message: "category is required" });
   if (!Number.isFinite(a.price) || a.price <= 0) {
-    issues.push({ field: "price", message: "price must be a positive number" });
+    issues.push({ field: "price", message: "price must be a positive amount in euros (650, 259 000 \u20AC, 1.250,50)" });
+  } else if (!Number.isInteger(a.price)) {
+    warnings.push({ field: "price", message: `${a.price} \u20AC has cents: Leboncoin's price fields are made for whole euros, check what the form shows` });
   }
   if (!/^\d{5}$/.test(a.zipcode.trim())) {
     issues.push({ field: "zipcode", message: "zipcode must be a 5-digit French postal code" });
@@ -329,13 +421,14 @@ function validateAnnonce(dir) {
   const photos = listPhotoFiles(dir);
   if (photos.length === 0) {
     issues.push({ field: "photos", message: "at least one photo is required in photos/" });
-  } else if (photos.length > PHOTOS_MAX) {
-    warnings.push({ field: "photos", message: `${photos.length} photos; Leboncoin caps around ${PHOTOS_MAX} \u2014 the extras may be ignored` });
   }
-  for (const p of a.photos) {
-    if (!photos.includes(p)) {
-      issues.push({ field: "photos", message: `listed photo not found in photos/: ${p}` });
-    }
+  const selected = a.photos.length ? a.photos : photos;
+  if (selected.length > PHOTOS_MAX) {
+    warnings.push({ field: "photos", message: `${selected.length} photos; Leboncoin caps around ${PHOTOS_MAX} \u2014 the extras may be ignored` });
+  }
+  for (const p of selected) {
+    const problem = photoProblem(dir, p);
+    if (problem) issues.push({ field: "photos", message: problem });
   }
   const body = a.description.trim();
   if (unfinishedDescription(body)) {
@@ -552,7 +645,18 @@ var init_selectors = __esm({
       /** A published ad URL carries the numeric list_id. */
       publishedUrlPattern: [/\/ad\/[^/]+\/(\d{4,})/, /\/(\d{6,})\.htm/, /[?&]listing_id=(\d+)/],
       /** Reaching one of these means the deposit succeeded (id may need a follow-up). */
-      confirmedUrlPattern: [/\/deposer-une-annonce\/(confirmation|merci|success)/i, /\/ad\//]
+      confirmedUrlPattern: [/\/deposer-une-annonce\/(confirmation|merci|success)/i],
+      /** What the site says once OUR ad is in (« votre annonce », never a sentence another ad's page could show). */
+      publishedMarkers: [
+        "votre annonce est en ligne",
+        "votre annonce est publi\xE9e",
+        "votre annonce a \xE9t\xE9 publi\xE9e",
+        "votre annonce a bien \xE9t\xE9 publi\xE9e",
+        "votre annonce a \xE9t\xE9 d\xE9pos\xE9e",
+        "votre annonce a bien \xE9t\xE9 d\xE9pos\xE9e",
+        "votre annonce a bien \xE9t\xE9 enregistr\xE9e",
+        "votre annonce est en cours de validation"
+      ]
     };
     TEXTISH = ["text", "textarea", "combobox", "other"];
     LOGICAL_FIELDS = {
@@ -5072,6 +5176,8 @@ var init_cdp = __esm({
       nextId = 0;
       pending = /* @__PURE__ */ new Map();
       eventHandlers = /* @__PURE__ */ new Map();
+      /** once() calls still waiting: each one ends with an error when the socket goes away. */
+      waiting = /* @__PURE__ */ new Set();
       constructor(ws) {
         this.ws = ws;
         ws.on("message", (raw) => {
@@ -5091,13 +5197,19 @@ var init_cdp = __esm({
           }
           if ("method" in msg) {
             const handlers = this.eventHandlers.get(msg.method);
-            handlers?.forEach((fn) => fn(msg.params));
+            for (const fn of [...handlers ?? []]) fn(msg.params);
           }
         });
-        ws.on("close", () => {
-          this.pending.forEach((cb) => cb.reject(new Error("WebSocket closed")));
-          this.pending.clear();
+        ws.on("close", () => this.abandon("WebSocket closed"));
+      }
+      /** Nothing will answer any more: fail what is pending and drop its timers, which would keep Node alive. */
+      abandon(reason) {
+        this.pending.forEach((cb) => {
+          if (cb.timer) clearTimeout(cb.timer);
+          cb.reject(new Error(reason));
         });
+        this.pending.clear();
+        for (const fail2 of [...this.waiting]) fail2(new Error(reason));
       }
       /**
        * Open a CDP WebSocket connection to a browser tab.
@@ -5155,18 +5267,27 @@ var init_cdp = __esm({
        */
       once(event, timeoutMs = 3e4) {
         return new Promise((resolve2, reject) => {
-          const timer = setTimeout(() => {
-            reject(new Error(`Timeout waiting for event: ${event}`));
-          }, timeoutMs);
-          const handler = (params) => {
+          if (this.closed) {
+            reject(new Error("WebSocket closed"));
+            return;
+          }
+          const done = () => {
             clearTimeout(timer);
-            const handlers = this.eventHandlers.get(event);
-            if (handlers) {
-              const idx = handlers.indexOf(handler);
-              if (idx >= 0) handlers.splice(idx, 1);
-            }
+            this.waiting.delete(fail2);
+            const handlers = this.eventHandlers.get(event) ?? [];
+            const idx = handlers.indexOf(handler);
+            if (idx >= 0) handlers.splice(idx, 1);
+          };
+          const fail2 = (reason) => {
+            done();
+            reject(reason);
+          };
+          const handler = (params) => {
+            done();
             resolve2(params);
           };
+          const timer = setTimeout(() => fail2(new Error(`Timeout waiting for event: ${event}`)), timeoutMs);
+          this.waiting.add(fail2);
           this.on(event, handler);
         });
       }
@@ -5194,11 +5315,7 @@ var init_cdp = __esm({
        * Disconnect from the browser tab (does NOT close the browser).
        */
       disconnect() {
-        this.pending.forEach((cb) => {
-          if (cb.timer) clearTimeout(cb.timer);
-          cb.reject(new Error("Disconnected"));
-        });
-        this.pending.clear();
+        this.abandon("Disconnected");
         this.ws.close();
       }
     };
@@ -5422,7 +5539,7 @@ function parseDate(raw) {
   const d = raw.includes("T") ? new Date(raw) : /* @__PURE__ */ new Date(raw.replace(" ", "T") + "Z");
   return Number.isNaN(d.getTime()) ? /* @__PURE__ */ new Date(0) : d;
 }
-function priceOf(ad) {
+function priceOf2(ad) {
   if (Array.isArray(ad.price)) return typeof ad.price[0] === "number" ? ad.price[0] : 0;
   if (typeof ad.price === "number") return ad.price;
   if (typeof ad.price_cents === "number") return Math.round(ad.price_cents / 100);
@@ -5434,7 +5551,7 @@ function mapAd(ad) {
     title: ad.subject ?? "",
     description: ad.body ?? "",
     url: ad.url ?? "",
-    price: priceOf(ad),
+    price: priceOf2(ad),
     date: parseDate(ad.index_date ?? ad.first_publication_date),
     city: ad.location?.city_label ?? ad.location?.city ?? "",
     user_id: ad.owner?.user_id ?? "",
@@ -5702,7 +5819,8 @@ async function fetchAdDataRoute(cdp, buildId, adPath) {
 }
 async function navigateWithCaptchaHandling(cdp, url) {
   await cdp.send("Page.enable");
-  await cdp.send("Page.navigate", { url });
+  const nav = await cdp.send("Page.navigate", { url });
+  if (nav?.errorText) throw new Error(`NAVIGATION_FAILED: ${nav.errorText}`);
   await waitForPageReady(cdp);
   await delay(2e3);
   if (await isOnCaptcha(cdp)) {
@@ -5727,6 +5845,7 @@ async function scrapeAllSearchPages(cdp, search) {
   const query = buildQueryString(search.params, categoryId);
   const firstPage = processSearchData(payload);
   const allAds = [...firstPage.results];
+  const failed = [];
   const perPage = firstPage.results.length > 0 ? Math.max(firstPage.results.length, config.scraping.resultPerPage) : config.scraping.resultPerPage;
   const totalPages = Math.max(1, Math.ceil(firstPage.total / perPage));
   const siteCap = typeof payload.max_pages === "number" && payload.max_pages > 0 ? payload.max_pages : FALLBACK_MAX_PAGES;
@@ -5743,6 +5862,10 @@ async function scrapeAllSearchPages(cdp, search) {
     await delay(config.scraping.rateLimit + Math.floor(Math.random() * 2e3));
     logger.progress(i - 1, nbPages, `Page ${i}/${nbPages}`);
     const pageUrl = `${config.api.baseUrl}/recherche?${query}&page=${i}`;
+    const readByNavigation = async () => {
+      await navigateWithCaptchaHandling(cdp, pageUrl);
+      allAds.push(...processSearchData((await readSearchPage(cdp)).payload).results);
+    };
     try {
       if (useDataRoute) {
         try {
@@ -5754,20 +5877,24 @@ async function scrapeAllSearchPages(cdp, search) {
           useDataRoute = false;
         }
       }
-      await navigateWithCaptchaHandling(cdp, pageUrl);
-      allAds.push(...processSearchData((await readSearchPage(cdp)).payload).results);
-    } catch (error) {
+      await readByNavigation();
+    } catch (first2) {
+      let error = first2;
       if (error.message?.includes("BLOCKED") || error.message?.includes("CAPTCHA")) {
-        await navigateWithCaptchaHandling(cdp, pageUrl);
-        allAds.push(...processSearchData((await readSearchPage(cdp)).payload).results);
-      } else {
-        logger.error(`Failed page ${i}: ${error.message}`);
+        try {
+          await readByNavigation();
+          continue;
+        } catch (second) {
+          error = second;
+        }
       }
+      failed.push({ url: pageUrl, error: error?.message ?? String(error) });
+      logger.error(`Failed page ${i}: ${error?.message ?? error}`);
     }
   }
   if (nbPages > 1) logger.progress(nbPages, nbPages);
   logger.endTask();
-  return { ads: allAds, buildId, query, source: first.source, rawFirstPage: payload };
+  return { ads: allAds, failed, buildId, query, source: first.source, rawFirstPage: payload };
 }
 async function scrapeAdDetails(cdp, urls, buildId) {
   logger.startTask(`Scraping ${urls.length} ad details`);
@@ -5859,9 +5986,14 @@ async function runScrape(args) {
   const cdp = await connectAndNavigate(search.navigateUrl);
   try {
     let buildId = "";
+    let results = 0;
+    let detailCount = 0;
+    const failed = [];
     if (!args.detailsOnly) {
       const searchResult = await scrapeAllSearchPages(cdp, search);
       buildId = searchResult.buildId;
+      results = searchResult.ads.length;
+      failed.push(...searchResult.failed);
       fs3.mkdirSync(config.output.directory, { recursive: true });
       const outputPath = `${config.output.directory}/${outputName}.json`;
       fs3.writeFileSync(outputPath, JSON.stringify(searchResult.ads, null, 2));
@@ -5875,11 +6007,11 @@ async function runScrape(args) {
     if (args.withDetails || args.detailsOnly) {
       const resultsPath = `${config.output.directory}/${outputName}.json`;
       if (!fs3.existsSync(resultsPath)) {
-        logger.error(`Results file not found: ${resultsPath}. Run without --details-only first.`);
-        process.exit(1);
+        throw new Error(`Results file not found: ${resultsPath}. Run without --details-only first.`);
       }
-      const results = JSON.parse(fs3.readFileSync(resultsPath, "utf8"));
-      const urls = results.map((ad) => ad.url).filter(Boolean);
+      const ads = JSON.parse(fs3.readFileSync(resultsPath, "utf8"));
+      results = ads.length;
+      const urls = ads.map((ad) => ad.url).filter(Boolean);
       if (urls.length > 0) {
         if (!buildId) buildId = (await readPageSnapshot(cdp)).buildId ?? "";
         if (!buildId) logger.warn("No Next.js buildId on the page \u2014 reading each ad page directly.");
@@ -5887,16 +6019,21 @@ async function runScrape(args) {
         const detailsPath = `${config.output.directory}/details_${outputName}.json`;
         fs3.writeFileSync(detailsPath, JSON.stringify(details.success, null, 2));
         logger.success(`Saved ${details.success.length} ad details to ${detailsPath}`);
-        if (details.failed.length > 0) {
-          const failedPath = `${config.output.directory}/failed_${outputName}.json`;
-          fs3.writeFileSync(failedPath, JSON.stringify(details.failed, null, 2));
-          logger.warn(`${details.failed.length} pages failed \u2014 see ${failedPath}`);
-        }
+        detailCount = details.success.length;
+        failed.push(...details.failed);
       } else {
         logger.warn("No URLs found in results file");
       }
     }
+    const failedPath = `${config.output.directory}/failed_${outputName}.json`;
+    if (failed.length > 0) {
+      fs3.writeFileSync(failedPath, JSON.stringify(failed, null, 2));
+      logger.error(`Partial scrape: ${failed.length} page(s) could not be read \u2014 see ${failedPath}`);
+      return { complete: false, results, details: detailCount, failed, failedPath };
+    }
+    fs3.rmSync(failedPath, { force: true });
     logger.success("All tasks completed successfully");
+    return { complete: true, results, details: detailCount, failed };
   } finally {
     cdp.disconnect();
   }
@@ -5924,18 +6061,23 @@ function buildQueryFromAnnonce(a) {
 function escapePipe(s) {
   return s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
 }
+function median(sorted) {
+  const mid = Math.floor(sorted.length / 2);
+  const high = sorted[mid] ?? 0;
+  if (sorted.length % 2) return high;
+  return Math.round(((sorted[mid - 1] ?? 0) + high) / 2 * 100) / 100;
+}
 function digest(a, ads) {
   const prices = ads.map((x) => x.price).filter((p) => p > 0).sort((x, y) => x - y);
   const min = prices[0] ?? 0;
   const max = prices[prices.length - 1] ?? 0;
-  const median = prices.length ? prices[Math.floor(prices.length / 2)] : 0;
   const lines = [
     `# Comparables \u2014 ${a.slug}`,
     "",
     `Query: \`${a.title || "(no title)"}\` \xB7 ${a.zipcode || "(no zipcode)"}`,
     `Found ${ads.length} comparable listing(s).`,
     "",
-    `Price (where available): min **${min} \u20AC** \xB7 median **${median} \u20AC** \xB7 max **${max} \u20AC**`,
+    `Price (where available): min **${min} \u20AC** \xB7 median **${median(prices)} \u20AC** \xB7 max **${max} \u20AC**`,
     "",
     "Use these to set `price`, `category` and category-specific `attributes` in annonce.md.",
     "",
@@ -5978,7 +6120,7 @@ function ownBrowserComparables(annoncesDir, slug, query) {
     url: normalizeSearchInput(raw, BASE_URL).navigateUrl,
     snippet: OWN_BROWSER_SNIPPET,
     save_to: saveTo,
-    import: `leboncoin comparables ${slug} --import ${saveTo}`
+    import: shellCommand("leboncoin", "comparables", slug, "--import", saveTo)
   };
 }
 function renderOwnBrowserPlan(p) {
@@ -6044,6 +6186,7 @@ var init_comparables_own = __esm({
     init_markdown();
     init_query();
     init_selectors();
+    init_shell();
     OWN_BROWSER_FILENAME = "comparables-browser.json";
     NOISY_ATTRIBUTES = /^(profile_|estimated_|is_|country_|shipping|rating|payment|purchase|negotiation|stock|activity_|custom_ref|vehicle_vsp)|_cta_visible$|_id$/;
     OWN_BROWSER_SNIPPET = `(()=>{const n=document.getElementById('__NEXT_DATA__');if(!n)return 'NO_NEXT_DATA';let b=null,t;const w=(o,p)=>{if(!o||typeof o!=='object')return;if(Array.isArray(o)){if(o.length&&o.every(a=>a&&a.list_id)){if(!b||o.length>b.length){b=o;t=p&&p.total}return}o.forEach(x=>w(x))}else for(const v of Object.values(o))w(v,o)};w(JSON.parse(n.textContent));if(!b)return 'NO_ADS';const X=/${NOISY_ATTRIBUTES.source}/,A=b.slice(0,40);const s=JSON.stringify({total:typeof t==='number'?t:b.length,ads:A.map(a=>({list_id:a.list_id,subject:a.subject,url:a.url,price:a.price,index_date:a.index_date,location:{city_label:a.location&&a.location.city_label,zipcode:a.location&&a.location.zipcode},attributes:(a.attributes||[]).filter(x=>x&&!X.test(x.key)).map(x=>({key:x.key,value_label:x.value_label??x.value}))}))});const e=document.createElement('pre');e.id='lbc-export';e.textContent=s;document.body.replaceChildren(e);document.title='lbc-export';return 'OK '+A.length+' ads, '+s.length+' chars \u2014 read it with get_page_text'})()`;
@@ -6065,7 +6208,7 @@ async function runComparables(annoncesDir, slug, opts = {}) {
   if (!rawQuery) {
     throw new Error(`cannot build a comparables query for "${slug}" \u2014 add a title/zipcode or pass --query`);
   }
-  selectBrowser({ browser: opts.browser, chromePath: opts.chromePath, copyProfile: opts.copyProfile });
+  selectBrowser({ browser: opts.browser, chromePath: opts.chromePath, copyProfile: opts.copyProfile, resetProfile: opts.resetProfile });
   if (opts.debuggingPort) config.browser.debuggingPort = opts.debuggingPort;
   if (opts.pageTimeout) config.browser.timeout = opts.pageTimeout;
   config.scraping.maxPages = opts.maxPages && opts.maxPages > 0 ? opts.maxPages : 1;
@@ -6073,7 +6216,7 @@ async function runComparables(annoncesDir, slug, opts = {}) {
   logger.info(`Scraping comparables: ${search.navigateUrl}`);
   const cdp = await connectAndNavigate(search.navigateUrl);
   try {
-    const { ads, buildId } = await scrapeAllSearchPages(cdp, search);
+    const { ads, buildId, failed } = await scrapeAllSearchPages(cdp, search);
     let enriched = ads;
     if (opts.withDetails && ads.length) {
       const detail = await scrapeAdDetails(
@@ -6081,14 +6224,17 @@ async function runComparables(annoncesDir, slug, opts = {}) {
         ads.map((x) => x.url),
         buildId
       );
-      if (detail.success.length) enriched = detail.success;
+      const detailed = new Map(detail.success.map((x) => [String(x.list_id), x]));
+      enriched = ads.map((x) => detailed.get(String(x.list_id)) ?? x);
+      failed.push(...detail.failed);
     }
     const jsonPath = path7.join(dir, "comparables.json");
     const mdPath = path7.join(dir, "comparables.md");
     fs5.writeFileSync(jsonPath, JSON.stringify(enriched, null, 2));
     fs5.writeFileSync(mdPath, digest(a, enriched));
     logger.success(`Wrote ${enriched.length} comparable(s) to ${mdPath}`);
-    return { count: enriched.length, jsonPath, mdPath };
+    if (failed.length) logger.error(`Partial comparables: ${failed.length} page(s) could not be read (${failed[0]?.url}: ${failed[0]?.error})`);
+    return { count: enriched.length, jsonPath, mdPath, complete: failed.length === 0, failed };
   } finally {
     cdp.disconnect();
   }
@@ -6113,6 +6259,327 @@ function normalizeText(s) {
 var init_normalize = __esm({
   "src/normalize.ts"() {
     "use strict";
+  }
+});
+
+// src/deposit-form.ts
+async function resolveSelector(cdp, candidates) {
+  for (const sel of candidates) {
+    const found = await cdp.evaluate(`!!document.querySelector(${JSON.stringify(sel)})`, false).catch(() => false);
+    if (found) return sel;
+  }
+  return null;
+}
+async function clickSelector(cdp, candidates, opts = {}) {
+  return cdp.evaluate(
+    `(() => {
+        const visible = ${VISIBLE_JS};
+        for (const sel of ${JSON.stringify(candidates)}) {
+          let els = [];
+          try { els = Array.from(document.querySelectorAll(sel)); } catch (e) { continue; }
+          const el = els.find((e) => visible(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
+          if (el) { if (!${opts.dryRun === true}) el.click(); return true; }
+        }
+        return false;
+      })()`,
+    false
+  ).catch(() => false);
+}
+async function clickByText(cdp, texts, cssFallback = [], opts = {}) {
+  const ok = await cdp.evaluate(
+    `(() => {
+        /* click-by-text */
+        const norm = ${NORM_JS};
+        const visible = ${VISIBLE_JS};
+        const wanted = ${JSON.stringify(texts)}.map(norm).filter(Boolean);
+        const els = Array.from(document.querySelectorAll('button, a, [role="button"], [role="menuitem"], [role="tab"], input[type="submit"], input[type="button"]'));
+        const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')).filter(visible);
+        let best = null, bestScore = 0;
+        for (const el of els) {
+          if (!visible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+          const names = [norm(el.innerText || el.textContent || el.value || ''), norm(el.getAttribute('aria-label'))].filter(Boolean);
+          let score = 0;
+          wanted.forEach((w, wi) => {
+            for (const t of names) {
+              let tier = 0;
+              if (t === w) tier = 3;
+              else if (t.startsWith(w + ' ')) tier = 2;
+              else if (w.length >= 4 && t.length <= w.length * 3 + 20 && (' ' + t + ' ').includes(' ' + w + ' ')) tier = 1;
+              if (tier) score = Math.max(score, tier * 1000 - wi * 10);
+            }
+          });
+          if (!score) continue;
+          if (dialogs.some((d) => d.contains(el))) score += 500;
+          else if (el.closest('form, main, [role="main"]')) score += 5;
+          if (score > bestScore) { best = el; bestScore = score; }
+        }
+        if (!best) return false;
+        if (!${opts.dryRun === true}) best.click();
+        return true;
+      })()`,
+    false
+  ).catch(() => false);
+  if (ok) return true;
+  return cssFallback.length ? clickSelector(cdp, cssFallback, opts) : false;
+}
+async function clickButton(cdp, button, opts = {}) {
+  return clickByText(cdp, button.textCandidates, button.css, opts);
+}
+async function hasButton(cdp, button) {
+  return clickButton(cdp, button, { dryRun: true });
+}
+async function fillField(cdp, d, value, hint, opts = {}) {
+  const sel = d.ref ? `[data-lbc-ref="${d.ref}"]` : d.selector;
+  if (!sel) return { ok: false, reason: "gone" };
+  if (d.type === "file") return { ok: false, reason: "unsupported" };
+  return cdp.evaluate(
+    `(async () => {
+        /* fill-field */
+        const norm = ${NORM_JS};
+        const pick = ${opts.exact ? "(labels, value) => labels.findIndex((l) => norm(l) === norm(value))" : PICK_JS};
+        const visible = ${VISIBLE_JS};
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const TYPE = ${JSON.stringify(d.type)}, VALUE = ${JSON.stringify(value)}, HINT = ${JSON.stringify(hint ?? "")};
+        const ADDRESS = ${opts.address === true}, MINR = ADDRESS ? ${ADDRESS_MIN_OVERLAP} : 0;
+        const el = document.querySelector(${JSON.stringify(sel)});
+        if (!el) return { ok: false, reason: 'gone' };
+        const txt = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\\s+/g, ' ').trim();
+        const setVal = (input, v) => {
+          const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+          if (desc && desc.set) desc.set.call(input, v); else input.value = v;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        const block = (s) => String(s == null ? '' : s).replace(/\\r\\n?/g, '\\n').trim();
+        const truthy = /^(true|1|oui|yes|on)$/i.test(VALUE.trim());
+        if (el.scrollIntoView) el.scrollIntoView({ block: 'center' });
+        if (TYPE === 'text') {
+          if (el.focus) el.focus();
+          setVal(el, VALUE);
+          el.dispatchEvent(new Event('blur', { bubbles: true }));
+          // A masked amount (\xAB 259 000 \u20AC \xBB) is the number we typed.
+          const amount = (s) => (/\\d/.test(s) ? Number(s.replace(/[\\s\u20AC]/g, '').replace(',', '.')) : NaN);
+          const same = norm(el.value) === norm(VALUE) || (/^\\d+(\\.\\d+)?$/.test(VALUE) && amount(el.value) === Number(VALUE));
+          return same ? { ok: true, detail: el.value } : { ok: false, reason: 'not-applied', detail: el.value };
+        }
+        if (TYPE === 'textarea') {
+          // Replaces whatever is there (live 2026-11: Leboncoin's own AI description).
+          if (el.focus) el.focus();
+          setVal(el, VALUE);
+          await sleep(100);
+          if (block(el.value) !== block(VALUE) && document.execCommand) {
+            el.focus();
+            if (el.select) el.select();
+            document.execCommand('insertText', false, VALUE);
+            await sleep(100);
+          }
+          el.dispatchEvent(new Event('blur', { bubbles: true }));
+          return block(el.value) === block(VALUE) ? { ok: true, detail: 'exact (' + el.value.length + ' chars)' } : { ok: false, reason: 'not-applied', detail: el.value.slice(0, 80) };
+        }
+        if (TYPE === 'select') {
+          const opts = Array.from(el.options);
+          const i = pick(opts.map((o) => o.textContent || o.value), VALUE);
+          if (i < 0) return { ok: false, reason: 'no-option' };
+          el.value = opts[i].value;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return { ok: true, detail: txt(opts[i]) };
+        }
+        if (TYPE === 'combobox') {
+          const input = el.matches('input, textarea') ? el : (el.querySelector('input') || el);
+          const lbId = input.getAttribute('aria-controls') || el.getAttribute('aria-controls') || '';
+          // The listbox is mounted but hidden until opened: read its options regardless of visibility.
+          const listOptions = () => {
+            const lb = lbId ? document.getElementById(lbId) : null;
+            return Array.from((lb || document).querySelectorAll('[role="option"]')).filter((o) => o.getAttribute('aria-disabled') !== 'true' && (lb || visible(o)));
+          };
+          const shows = (label) => norm(input.value) !== '' && norm(input.value) === norm(label);
+          const settle = async (label) => { for (let t = 0; t < 10; t++) { if (shows(label)) return true; await sleep(150); } return false; };
+          const open = async () => {
+            if (input.focus) input.focus();
+            input.click();
+            await sleep(250);
+            if (input.getAttribute('aria-expanded') !== 'true') {
+              const toggle = lbId ? Array.from(document.querySelectorAll('button[aria-controls]')).find((b) => b.getAttribute('aria-controls') === lbId) : null;
+              if (toggle) { toggle.click(); await sleep(250); }
+            }
+          };
+          const choose = async (o, label) => {
+            o.click();
+            if (await settle(label)) return true;
+            // Some lists react to the pointer sequence, not to click() alone.
+            for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) o.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+            return settle(label);
+          };
+          if (!ADDRESS && input.matches('input, textarea')) {
+            // \u2500\u2500 list combobox: by meaning, no typing \u2500\u2500
+            let labels = listOptions().map(txt);
+            const i = pick(labels, VALUE);
+            if (labels.length && i < 0) return { ok: false, reason: 'no-option', detail: labels.slice(0, 8).join(' | ') };
+            if (i >= 0) {
+              const want = labels[i];
+              if (shows(want)) return { ok: true, detail: want };
+              if (input.value) {
+                // A different (prefilled) value filters the list: clear it first.
+                const box = input.closest('[data-rhf-name]') || (input.parentElement && input.parentElement.parentElement) || document;
+                const clear = Array.from(box.querySelectorAll('button[aria-label]')).find((b) => /^effacer/.test(norm(b.getAttribute('aria-label'))));
+                if (clear) { clear.click(); await sleep(250); }
+                if (input.value) { setVal(input, ''); await sleep(150); }
+              }
+              await open();
+              const options = listOptions();
+              labels = options.map(txt);
+              let j = labels.findIndex((l) => norm(l) === norm(want));
+              if (j < 0) j = pick(labels, VALUE);
+              if (j >= 0 && (await choose(options[j], labels[j]))) return { ok: true, detail: labels[j] };
+              // Fall through: type it, like a free-text combobox.
+            }
+          }
+          if (input.focus) input.focus();
+          input.click();
+          await sleep(150);
+          if (input.matches('input, textarea')) setVal(input, VALUE);
+          // Options can load asynchronously (address geocoding, \u22481\u20133 s live) and the
+          // list first shows STALE entries: poll until an option MATCHES (~6 s max).
+          let options = [], labels = [], i = -1;
+          for (let t = 0; t < ${Math.max(1, Math.ceil((opts.optionWaitMs ?? 6e3) / 200))}; t++) {
+            options = listOptions().filter(visible);
+            labels = options.map(txt);
+            i = pick(labels, VALUE, MINR);
+            if (i < 0 && HINT) i = pick(labels, HINT, MINR);
+            if (i >= 0) break;
+            await sleep(200);
+          }
+          if (!options.length) {
+            // Free-text combobox: the typed value stands (an address must be PICKED).
+            return input.value && !ADDRESS ? { ok: true, detail: input.value } : { ok: false, reason: 'no-option' };
+          }
+          if (i < 0) return { ok: false, reason: 'no-option', detail: labels.slice(0, 8).join(' | ') };
+          if (await choose(options[i], labels[i])) return { ok: true, detail: labels[i] };
+          // The input may show a formatted variant of the label: accept it when it still matches.
+          return input.value && pick([input.value], VALUE, MINR) === 0 ? { ok: true, detail: input.value } : { ok: false, reason: 'not-applied', detail: input.value };
+        }
+        if (TYPE === 'radiogroup' || TYPE === 'radio') {
+          const group = TYPE === 'radio' ? (el.closest('[role="radiogroup"]') || el.parentElement) : el;
+          const radios = Array.from(group.querySelectorAll('[role="radio"], input[type="radio"]')).filter((o) => o.getAttribute('aria-hidden') !== 'true');
+          const labelOf = (o) => {
+            const lb = o.getAttribute('aria-labelledby');
+            const viaFor = o.id ? document.querySelector('label[for="' + o.id.replace(/([^\\w-])/g, '\\\\$1') + '"]') : null;
+            return o.getAttribute('aria-label') || (lb ? lb.split(/\\s+/).map((id) => txt(document.getElementById(id))).join(' ') : '') || txt(o) || txt(viaFor) || o.value || '';
+          };
+          const labels = radios.map(labelOf);
+          const i = pick(labels, VALUE);
+          if (i < 0) return { ok: false, reason: 'no-option', detail: labels.join(' | ') };
+          radios[i].click();
+          return { ok: true, detail: labels[i] };
+        }
+        if (TYPE === 'checkbox' || TYPE === 'switch') {
+          const isOn = () => (el.getAttribute('role') ? el.getAttribute('aria-checked') === 'true' : !!el.checked);
+          if (isOn() !== truthy) el.click();
+          await sleep(150);
+          return isOn() === truthy ? { ok: true, detail: String(truthy) } : { ok: false, reason: 'not-applied' };
+        }
+        if (el.getAttribute('contenteditable') === 'true') {
+          el.focus();
+          el.textContent = VALUE;
+          el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+          return { ok: true, detail: VALUE };
+        }
+        return { ok: false, reason: 'unsupported' };
+      })()`,
+    true
+  ).then((r) => r ?? { ok: false, reason: "error" }).catch(() => ({ ok: false, reason: "error" }));
+}
+async function currentUrl(cdp) {
+  return cdp.evaluate("location.href", false).catch(() => "");
+}
+async function adLinks(cdp) {
+  const links = await cdp.evaluate(
+    `(() => Array.from(document.querySelectorAll('a[href*="/ad/"]')).map((a) => {
+        const card = a.closest('li, article, [role="listitem"], [role="article"]');
+        const own = card && new Set(Array.from(card.querySelectorAll('a[href*="/ad/"]')).map((x) => x.href)).size === 1 ? card : a;
+        return { url: a.href, text: ((own.innerText || own.textContent || '') + ' ' + (a.getAttribute('aria-label') || '')).slice(0, 600) };
+      }))()`,
+    false
+  ).catch(() => []);
+  return Array.isArray(links) ? links : [];
+}
+async function pageHeadings(cdp) {
+  const names = await cdp.evaluate(`(() => [document.title].concat(Array.from(document.querySelectorAll('h1')).map((h) => h.innerText || h.textContent || '')))()`, false).catch(() => []);
+  return Array.isArray(names) ? names : [];
+}
+async function probeLoggedIn(cdp, opts) {
+  const signals = [];
+  const domSel = await resolveSelector(cdp, opts.loggedInSelectors);
+  if (domSel) signals.push(`dom:${domSel}`);
+  if (await pageHasText(cdp, opts.loggedInTextMarkers)) signals.push("text");
+  const loggedOutSignals = [];
+  if (!signals.length && opts.loggedOutSelectors?.length) {
+    const out = await resolveSelector(cdp, opts.loggedOutSelectors);
+    if (out) loggedOutSignals.push(`dom:${out}`);
+  }
+  return { loggedIn: signals.length > 0, signals, loggedOutSignals };
+}
+async function pageHasText(cdp, markers) {
+  return cdp.evaluate(
+    `(() => { const n = ${NORM_JS}; const t = ' ' + n(document.body.innerText || document.body.textContent || '') + ' '; return ${JSON.stringify(markers)}.map(n).filter(Boolean).some((m) => t.includes(' ' + m + ' ')); })()`,
+    false
+  ).catch(() => false);
+}
+async function countElements(cdp, candidates) {
+  return cdp.evaluate(
+    `(() => { const s = new Set(); for (const c of ${JSON.stringify(candidates)}) { try { document.querySelectorAll(c).forEach((e) => s.add(e)); } catch (e) {} } return s.size; })()`,
+    false
+  ).catch(() => 0);
+}
+async function uploadPhotos(cdp, fileInputCandidates, absPaths, thumbnailCandidates = []) {
+  const sel = await resolveSelector(cdp, fileInputCandidates);
+  if (!sel || absPaths.length === 0) return 0;
+  const before = thumbnailCandidates.length ? await countElements(cdp, thumbnailCandidates) : 0;
+  await cdp.send("DOM.enable").catch(() => {
+  });
+  const doc = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }).catch(() => null);
+  const rootId = doc?.root?.nodeId;
+  if (!rootId) return 0;
+  const found = await cdp.send("DOM.querySelector", { nodeId: rootId, selector: sel }).catch(() => null);
+  const nodeId = found?.nodeId;
+  if (!nodeId) return 0;
+  await cdp.send("DOM.setFileInputFiles", { nodeId, files: absPaths }).catch(() => {
+  });
+  let landed = 0;
+  for (let i = 0; i < 10; i++) {
+    const inInput = await cdp.evaluate(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); return el && el.files ? el.files.length : 0; })()`, false).catch(() => 0);
+    const thumbs = thumbnailCandidates.length ? await countElements(cdp, thumbnailCandidates) - before : 0;
+    landed = Math.min(absPaths.length, Math.max(inInput, thumbs));
+    if (landed >= absPaths.length) break;
+    await delay(500);
+  }
+  return landed;
+}
+var NORM_JS, VISIBLE_JS, PICK_JS;
+var init_deposit_form = __esm({
+  "src/deposit-form.ts"() {
+    "use strict";
+    init_field_match();
+    init_utils();
+    NORM_JS = `(s) => String(s == null ? '' : s).normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()`;
+    VISIBLE_JS = `(el) => !!el && el.getAttribute('aria-hidden') !== 'true' && !!(el.offsetParent !== null || (el.getClientRects && el.getClientRects().length))`;
+    PICK_JS = `(labels, wanted, minOverlap) => {
+  const n = ${NORM_JS};
+  const w = n(wanted);
+  if (!w || !labels.length) return -1;
+  const strict = !!minOverlap;
+  const L = labels.map(n);
+  const nums = strict ? w.split(' ').filter((t) => /^\\d+$/.test(t)) : [];
+  const ok = (o) => !!o && nums.every((x) => (' ' + o + ' ').includes(' ' + x + ' '));
+  const tiers = [(o) => o === w, (o) => o.startsWith(w) || (!strict && o.length > 2 && w.startsWith(o)), (o) => o.includes(w) || (!strict && o.length > 2 && w.includes(o))];
+  for (const t of tiers) { const i = L.findIndex((o) => ok(o) && t(o)); if (i >= 0) return i; }
+  const wt = new Set(w.split(' ').filter((x) => x.length > 1));
+  let best = -1, bs = (strict ? Math.max(1, Math.ceil(wt.size * minOverlap)) : 1) - 1;
+  L.forEach((o, i) => { if (!ok(o)) return; const s = Array.from(new Set(o.split(' '))).filter((x) => wt.has(x)).length; if (s > bs || (s === bs && s > 0 && best >= 0 && o.length < L[best].length)) { best = i; bs = s; } });
+  return best;
+}`;
   }
 });
 
@@ -6171,6 +6638,69 @@ function estateAttributes(attrs, kind) {
   }
   return { values, invalid };
 }
+function isExemption(text) {
+  return EXEMPTION.test(normalizeText(text));
+}
+function exemptionChosen(attrs = {}) {
+  const { values, invalid } = estateAttributes(attrs, "sale");
+  if (invalid) return false;
+  return Object.entries(values).some(
+    ([key, value]) => isDpe(key) ? value === R.noDpe : isExemption(key) ? /^(true|1|oui|yes|on)$/i.test(value) : isExemption(value)
+  );
+}
+async function shownExemptions(cdp) {
+  const found = await cdp.evaluate(
+    `(() => {
+        /* legal-exemption */
+        const norm = ${NORM_JS};
+        const RE = ${EXEMPTION};
+        const text = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\\s+/g, ' ').trim();
+        const on = (e) => e.checked === true || ['aria-checked', 'aria-selected', 'aria-pressed'].some((a) => e.getAttribute(a) === 'true') || /^(checked|on|active)$/.test(e.getAttribute('data-state') || '');
+        const nameOf = (e) => [
+          e.getAttribute('aria-label') || '',
+          (e.getAttribute('aria-labelledby') || '').split(/\\s+/).map((id) => text(document.getElementById(id))).join(' '),
+          Array.from(e.labels || []).map(text).join(' '),
+          text(e), text(e.closest('label')), String(e.value || ''),
+        ];
+        const out = [];
+        const add = (t) => { if (t && out.indexOf(t) < 0) out.push(t.slice(0, 120)); };
+        // A value counts when it IS the exemption, so a title that mentions it is not one.
+        const whole = (t) => { const n = norm(t); return RE.test(n) && n.search(RE) <= 20 && n.length <= 60; };
+        for (const e of document.querySelectorAll('select')) { const o = e.selectedOptions && e.selectedOptions[0]; if (o && RE.test(norm(text(o) || o.value))) add(text(o) || o.value); }
+        for (const e of document.querySelectorAll('input')) {
+          const t = (e.type || '').toLowerCase();
+          if (t === 'checkbox' || t === 'radio' || t === 'file' || t === 'submit' || t === 'button') continue;
+          const free = t !== 'hidden' && e.getAttribute('role') !== 'combobox' && !e.getAttribute('aria-controls') && !e.readOnly;
+          if (!free && whole(e.value)) add(e.value);
+          else if (free && /\\b(dpe|ges|classe energie|energie)\\b/.test(norm(nameOf(e).slice(0, 3).join(' ') + ' ' + e.name)) && whole(e.value)) add(e.value);
+        }
+        for (const e of document.querySelectorAll('button[role="combobox"], [role="combobox"]:not(input), button[aria-haspopup]')) if (whole(text(e))) add(text(e));
+        for (const e of document.querySelectorAll('input[type="checkbox"], input[type="radio"], [aria-checked], [aria-selected], [aria-pressed], [data-state]')) {
+          if (!on(e)) continue;
+          const t = nameOf(e).find((x) => whole(x));
+          if (t) add(t);
+        }
+        return out;
+      })()`,
+    false
+  ).catch(() => ["(the form could not be read)"]);
+  return Array.isArray(found) ? found : [];
+}
+async function unchosenExemption(cdp, attrs) {
+  if (exemptionChosen(attrs)) return null;
+  return (await shownExemptions(cdp))[0] ?? null;
+}
+function gradeMismatch(map, values, edit) {
+  for (const f of map.fields) {
+    const kind = [f.label, f.name, f.rhfName, ...f.altLabels ?? []].map((s) => estateField(s ?? "")).find((k) => k === "energy" || k === "ges");
+    const shown = shownText(f).trim();
+    if (!kind || !shown || f.type === "checkbox" || f.type === "switch") continue;
+    const wanted = Object.entries(values).find(([k]) => estateField(k) === kind)?.[1];
+    if (wanted ? normalizeText(wanted) === normalizeText(shown) : edit) continue;
+    return `\xAB ${f.label || kind} \xBB shows \xAB ${shown} \xBB but annonce.md says ${wanted ? `\xAB ${wanted} \xBB` : "nothing about it"}: ask the user, then correct annonce.md or the form`;
+  }
+  return null;
+}
 function isContactField(f) {
   return [f.name, f.label, f.placeholder, f.rhfName, f.id].some(
     (s) => /\b(e ?mail|courriel|demarche|masquer le numero)\b|^(tel|telephone|phone|mobile)$/.test(normalizeText(s))
@@ -6183,10 +6713,12 @@ function ambiguousRent(map) {
   const fields = map.fields.filter((f) => f.type === "text" || f.type === "combobox");
   return fields.filter(isRentField).length > 1 || map.fields.some((f) => [f.label, f.name, f.rhfName, f.placeholder].some((s) => /\b(charges?|provisions?|cc|hc|prix de vente)\b/.test(normalizeText(s))));
 }
-var REAL_ESTATE_CATEGORIES, ESTATE_FOOTER, WIZARD_REAL_ESTATE, R, RENT_QUESTION, DPE_WARNING;
+var REAL_ESTATE_CATEGORIES, ESTATE_FOOTER, WIZARD_REAL_ESTATE, R, RENT_QUESTION, DPE_WARNING, EXEMPTION, exemptionError;
 var init_real_estate = __esm({
   "src/real-estate.ts"() {
     "use strict";
+    init_deposit_form();
+    init_field_match();
     init_normalize();
     REAL_ESTATE_CATEGORIES = ["Ventes immobili\xE8res", "Locations", "Colocations"];
     ESTATE_FOOTER = "En validant la diffusion de mon annonce";
@@ -6217,6 +6749,8 @@ var init_real_estate = __esm({
     R = WIZARD_REAL_ESTATE;
     RENT_QUESTION = "Ask the user which rent amount to enter and whether it includes charges. Never calculate a split.";
     DPE_WARNING = "DPE pending or invalid: leave both empty and tell the user. Never infer \xAB Non soumis au DPE \xBB.";
+    EXEMPTION = /\b(?:non|pas) soumise?s?\b|\bexempt(?:e|s|es|ion|ions)?\b|\bdispensee?s?\b/;
+    exemptionError = (shown) => `the form says \xAB ${shown} \xBB and annonce.md does not: this legal exemption is the owner's to choose. Ask, then either set \xAB ${R.energy}: ${R.noDpe} \xBB under attributes: or enter the real grades`;
   }
 });
 
@@ -6285,10 +6819,14 @@ function truthy(v) {
 function textBlock(s) {
   return String(s ?? "").replace(/\r\n?/g, "\n").trim();
 }
+function shownText(f) {
+  const option = f.type === "select" ? f.options?.find((o) => o.value === f.value) : void 0;
+  return option?.label || String(f.value ?? "");
+}
 function valueAlreadySet(f, wanted) {
   if (f.type === "checkbox" || f.type === "switch") return f.checked === true === truthy(wanted);
   if (f.type === "textarea") return textBlock(f.value) !== "" && textBlock(f.value) === textBlock(wanted);
-  const shown = normalizeText(f.value);
+  const shown = normalizeText(shownText(f));
   if (!shown) return false;
   if (shown === normalizeText(wanted)) return true;
   const labels2 = (f.options ?? []).map((o) => o.label);
@@ -6566,7 +7104,7 @@ function safetyRules(estate) {
     "Take a screenshot before every step and check it before moving on.",
     CLAUDE_IN_CHROME_RULE,
     "Advanced CDP engine only: dev-browser must stay attached to the scraper window (`dev-browser --connect <port>`): never let it launch its own browser (not logged in, automation flags).",
-    "Once the ad is live, run `leboncoin record <slug> --url <ad url>` so annonce.md is updated."
+    "Once the ad is live, run `leboncoin record <slug> --url '<ad url>'` so annonce.md is updated."
   ];
 }
 function devBrowserCommand(port) {
@@ -6664,7 +7202,9 @@ function settleHandoff(dir, a, photos, r, cdpPort) {
     r.report.readiness.handoff = file;
     writeReadiness(r.report.readinessPath, r.report.readiness);
   }
-  logger.warn(`handoff \u2192 computer use: read annonces/${a.slug}/${HANDOFF_FILENAME}, then finish in the open browser window (leboncoin cu-sheet ${a.slug})`);
+  logger.warn(
+    `handoff \u2192 computer use: read annonces/${a.slug}/${HANDOFF_FILENAME}, then finish in the open browser window (${shellCommand("leboncoin", "cu-sheet", a.slug)})`
+  );
   return r;
 }
 function readFormSteps(dir) {
@@ -6711,6 +7251,7 @@ function buildCuSheet(dir, a) {
       ...!kind && a.shipping !== void 0 ? { shipping: a.shipping } : {},
       attributes: attrs?.values ?? { ...a.attributes },
       photos: resolvePhotoPaths(dir, a),
+      selection: listPhotoFiles(dir).length > new Set(a.photos).size && a.photos.length > 0,
       photos_dir: path8.resolve(dir, PHOTOS_DIRNAME)
     },
     form_steps: readFormSteps(dir),
@@ -6720,6 +7261,7 @@ function buildCuSheet(dir, a) {
 function renderCuSheet(s) {
   const v = s.values;
   const estate = isRealEstateCategory(v.category);
+  const slug = shellArg(s.slug);
   const L = [`# Computer-use fill sheet \u2014 ${s.slug}`, ""];
   L.push("Generated by `leboncoin cu-sheet` from annonce.md. Fill ONLY these values, in this order, by finding each field by its visible label.");
   L.push("");
@@ -6748,15 +7290,15 @@ function renderCuSheet(s) {
   }
   L.push("## 1. Open the deposit form", "");
   L.push(`- URL: ${s.deposit_url}`);
-  L.push(`- Run \`leboncoin open ${s.slug} --real\`: it opens it in the user's own browser (already logged in) through the OS \u2014 no CDP, no scraper profile.`);
+  L.push(`- Run \`leboncoin open ${slug} --real\`: it opens it in the user's own browser (already logged in) through the OS \u2014 no CDP, no scraper profile.`);
   L.push("- With Claude in Chrome, that is optional: navigate your own new tab to the URL.");
   L.push(
-    `- Advanced (CDP engine): \`leboncoin open ${s.slug} --deposit\` opens it in the isolated scraper window (logged in once with \`leboncoin login\`) and prints the CDP port.`
+    `- Advanced (CDP engine): \`leboncoin open ${slug} --deposit\` opens it in the isolated scraper window (logged in once with \`leboncoin login\`) and prints the CDP port.`
   );
   L.push("");
   const port = s.handoff?.cdp_port ?? "<port>";
   L.push("## How to drive", "");
-  for (const line of ownBrowserDrivers(`leboncoin open ${s.slug} --real`, true, estate)) L.push(line);
+  for (const line of ownBrowserDrivers(`leboncoin open ${slug} --real`, true, estate)) L.push(line);
   L.push(
     `3. Advanced (CDP engine, scraper window only): dev-browser attached to it \u2014 \`${devBrowserCommand(port)}\` (port printed by \`leboncoin open --deposit\`; optional: \`npm i -g dev-browser\`). Never let it launch its own browser.`
   );
@@ -6782,7 +7324,7 @@ function renderCuSheet(s) {
   L.push("");
   L.push("## Photos via the file dialog", "");
   L.push(`Photos folder: ${v.photos_dir}`, "");
-  for (const line of fileDialogRecipe(v.photos.length, estate)) L.push(line);
+  for (const line of fileDialogRecipe(v.photos.length, estate, v.selection)) L.push(line);
   L.push("");
   if (s.form_steps?.length) {
     L.push("## 3. What each step shows (form-map.json)", "");
@@ -6795,10 +7337,10 @@ function renderCuSheet(s) {
     }
   }
   L.push("## Safety rules", "");
-  for (const r of s.safety) L.push(`- ${r.replace("<slug>", s.slug)}`);
+  for (const r of s.safety) L.push(`- ${r.replace("<slug>", () => slug)}`);
   L.push("");
   L.push("## When the ad is live", "");
-  L.push(`\`leboncoin record ${s.slug} --url <ad url>\` (writes leboncoin_url / leboncoin_id / status back to annonce.md).`);
+  L.push(`\`leboncoin record ${slug} --url '<ad url>'\` (writes leboncoin_url / leboncoin_id / status back to annonce.md).`);
   L.push("");
   return L.join("\n");
 }
@@ -6899,7 +7441,7 @@ function realEstateWizardSteps(v) {
   }
   if (v.condition) lines.push(`   - ${WIZARD_REAL_ESTATE.condition} \u2192 ${v.condition}`);
   box(
-    `\xAB ${WIZARD_REAL_ESTATE.energy} \xBB / \xAB ${WIZARD_REAL_ESTATE.ges} \xBB: enter only supplied A\u2013G grades or an explicitly stated \xAB ${WIZARD_REAL_ESTATE.noDpe} \xBB. For a pending DPE, leave both empty and tell the user.`
+    `\xAB ${WIZARD_REAL_ESTATE.energy} \xBB / \xAB ${WIZARD_REAL_ESTATE.ges} \xBB: enter only supplied A\u2013G grades or an explicitly stated \xAB ${WIZARD_REAL_ESTATE.noDpe} \xBB. For a pending DPE, leave both empty and tell the user. If Leboncoin prefilled a grade or \xAB ${WIZARD_REAL_ESTATE.noDpe} \xBB that is not in the values above, clear it, or STOP and ask the user: it is a legal statement.`
   );
   next();
   step(4, WIZARD_REAL_ESTATE.photos);
@@ -6948,13 +7490,13 @@ function ownBrowserDrivers(openCmd, photos, estate = false) {
   if (photos) L.push("   For the photos, use the OS file dialog (recipe below).");
   return L;
 }
-function fileDialogRecipe(count, estate = false) {
+function fileDialogRecipe(count, estate = false, selection = false) {
   const add = DEPOSIT.photoAddButton.textCandidates.map(quote).join(" / ");
   return [
     estate ? `1. Click the \xAB ${WIZARD_REAL_ESTATE.photoZone} \xBB zone to open the OS file dialog.` : `1. Click the add-photos control (\xAB ${WIZARD.photoButton} \xBB in the \xAB ${WIZARD.photoZone} \xBB zone; older labels: ${add}): the OS file dialog opens.`,
     "2. macOS: press Cmd+Shift+G, paste the photos folder path above, press Enter.",
     "   Linux (GTK): press Ctrl+L, type the photos folder path above, press Enter.",
-    "3. Press Cmd+A (Linux: Ctrl+A) to select every photo of the folder \u2014 or Cmd/Ctrl-click only the files listed above if the folder holds others.",
+    selection ? "3. Cmd/Ctrl-click ONLY the files listed above, one by one: annonce.md picks them, any other file of the folder is not for the ad. No Cmd+A." : "3. Press Cmd+A (Linux: Ctrl+A) to select every photo of the folder.",
     "4. Click \xAB Ouvrir \xBB / \xAB Open \xBB.",
     `5. Wait for the thumbnails, then check that ${count} thumbnail(s) show. Reorder them on the page if the order matters.`
   ];
@@ -7009,7 +7551,8 @@ function buildActionSheet(dir, a, action) {
   const known = Boolean(a.leboncoin_url);
   const who = `title ${quote(a.title)}, price ${a.price} \u20AC${a.leboncoin_id ? `, id ${a.leboncoin_id}` : ""}`;
   const recordStatus = action === "edit" ? a.status === "paused" ? "paused" : "published" : plan.record;
-  const record = `leboncoin record ${a.slug} --url ${a.leboncoin_url ?? "<ad url>"} --status ${recordStatus}`;
+  const slug = shellArg(a.slug);
+  const record = shellCommand("leboncoin", "record", a.slug, "--url", a.leboncoin_url ?? "<ad url>", "--status", recordStatus);
   const notes = [];
   if (estateEdit) {
     const attrs = estateAttributes(a.attributes, estateEdit);
@@ -7028,7 +7571,7 @@ function buildActionSheet(dir, a, action) {
     );
   }
   const steps = [
-    `Open ${start}: with Claude in Chrome, navigate your own new tab there; else run \`leboncoin open ${a.slug} --real --action ${action}\` (the user's own browser). Screenshot it.`
+    `Open ${start}: with Claude in Chrome, navigate your own new tab there; else run \`leboncoin open ${slug} --real --action ${action}\` (the user's own browser). Screenshot it.`
   ];
   steps.push("If a login page or a \xAB V\xE9rification \xBB captcha shows: stop and ask the user to handle it, then screenshot again.");
   const search = `type its title in ${quote(MY_ADS.search)} \u2192 ${quote(MY_ADS.searchButton)}`;
@@ -7059,7 +7602,7 @@ function buildActionSheet(dir, a, action) {
     if (plan.confirm) steps.push(`If a confirmation dialog shows, click ${labels(plan.confirm)}. Screenshot.`);
   }
   steps.push(`Look for the proof of success: ${plan.proof.join("; ")}.`);
-  steps.push(`Only with that proof, run \`${record}\`${known ? "" : " (replace <ad url> with the ad's URL)"}.`);
+  steps.push(`Only with that proof, run \`${record}\`${known ? "" : " (replace <ad url> with the ad's URL, inside the quotes)"}.`);
   return {
     slug: a.slug,
     action,
@@ -7072,12 +7615,12 @@ function buildActionSheet(dir, a, action) {
     stop_rule: plan.stop,
     record,
     notes,
-    safety: ACTION_SAFETY.map((r) => r.replace("<slug>", a.slug).replace("<action>", action))
+    safety: ACTION_SAFETY.map((r) => r.replace("<slug>", () => slug).replace("<action>", action))
   };
 }
 function renderActionSheet(s) {
   const L = [`# Computer-use playbook \u2014 ${s.action} \u2014 ${s.slug}`, ""];
-  L.push(`Generated by \`leboncoin cu-sheet ${s.slug} --action ${s.action}\` from annonce.md. ${s.summary}`);
+  L.push(`Generated by \`leboncoin cu-sheet ${shellArg(s.slug)} --action ${s.action}\` from annonce.md. ${s.summary}`);
   L.push("Done by computer use in the user's own, already logged-in browser.", "");
   L.push("## The ad", "");
   L.push(`- Title: ${s.ad.title}`, `- Price: ${s.ad.price} \u20AC`, `- Local status: ${s.ad.status}`);
@@ -7089,7 +7632,7 @@ function renderActionSheet(s) {
     L.push("");
   }
   L.push("## How to drive", "");
-  for (const line of ownBrowserDrivers(`leboncoin open ${s.slug} --real --action ${s.action}`, false)) L.push(line);
+  for (const line of ownBrowserDrivers(`leboncoin open ${shellArg(s.slug)} --real --action ${s.action}`, false)) L.push(line);
   L.push("");
   L.push("## Steps", "");
   s.steps.forEach((st, i) => L.push(`${i + 1}. [ ] ${st}`));
@@ -7217,6 +7760,11 @@ function runRecord(annoncesDir, slug, opts) {
   const id = parseAdUrl(opts.url);
   const dir = path8.join(annoncesDir, slug);
   const a = parseAnnonce(dir);
+  if (a.leboncoin_id && a.leboncoin_id !== id && (a.status === "published" || a.status === "paused" || given !== "published")) {
+    throw new Error(
+      `annonce "${slug}" is ad ${a.leboncoin_id}, but this URL is ad ${id}: nothing was recorded. If annonce.md points at the wrong ad, correct leboncoin_id and leboncoin_url there first`
+    );
+  }
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const wasPaused = a.status === "paused";
   a.leboncoin_url = opts.url;
@@ -7249,6 +7797,7 @@ var init_computer_use = __esm({
     init_markdown();
     init_real_estate();
     init_readiness();
+    init_shell();
     init_selectors();
     init_validate();
     init_real_estate();
@@ -7386,318 +7935,6 @@ var init_computer_use = __esm({
   }
 });
 
-// src/deposit-form.ts
-async function resolveSelector(cdp, candidates) {
-  for (const sel of candidates) {
-    const found = await cdp.evaluate(`!!document.querySelector(${JSON.stringify(sel)})`, false).catch(() => false);
-    if (found) return sel;
-  }
-  return null;
-}
-async function clickSelector(cdp, candidates, opts = {}) {
-  return cdp.evaluate(
-    `(() => {
-        const visible = ${VISIBLE_JS};
-        for (const sel of ${JSON.stringify(candidates)}) {
-          let els = [];
-          try { els = Array.from(document.querySelectorAll(sel)); } catch (e) { continue; }
-          const el = els.find((e) => visible(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
-          if (el) { if (!${opts.dryRun === true}) el.click(); return true; }
-        }
-        return false;
-      })()`,
-    false
-  ).catch(() => false);
-}
-async function clickByText(cdp, texts, cssFallback = [], opts = {}) {
-  const ok = await cdp.evaluate(
-    `(() => {
-        /* click-by-text */
-        const norm = ${NORM_JS};
-        const visible = ${VISIBLE_JS};
-        const wanted = ${JSON.stringify(texts)}.map(norm).filter(Boolean);
-        const els = Array.from(document.querySelectorAll('button, a, [role="button"], [role="menuitem"], [role="tab"], input[type="submit"], input[type="button"]'));
-        const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')).filter(visible);
-        let best = null, bestScore = 0;
-        for (const el of els) {
-          if (!visible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-          const names = [norm(el.innerText || el.textContent || el.value || ''), norm(el.getAttribute('aria-label'))].filter(Boolean);
-          let score = 0;
-          wanted.forEach((w, wi) => {
-            for (const t of names) {
-              let tier = 0;
-              if (t === w) tier = 3;
-              else if (t.startsWith(w + ' ')) tier = 2;
-              else if (w.length >= 4 && t.length <= w.length * 3 + 20 && (' ' + t + ' ').includes(' ' + w + ' ')) tier = 1;
-              if (tier) score = Math.max(score, tier * 1000 - wi * 10);
-            }
-          });
-          if (!score) continue;
-          if (dialogs.some((d) => d.contains(el))) score += 500;
-          else if (el.closest('form, main, [role="main"]')) score += 5;
-          if (score > bestScore) { best = el; bestScore = score; }
-        }
-        if (!best) return false;
-        if (!${opts.dryRun === true}) best.click();
-        return true;
-      })()`,
-    false
-  ).catch(() => false);
-  if (ok) return true;
-  return cssFallback.length ? clickSelector(cdp, cssFallback, opts) : false;
-}
-async function clickButton(cdp, button, opts = {}) {
-  return clickByText(cdp, button.textCandidates, button.css, opts);
-}
-async function hasButton(cdp, button) {
-  return clickButton(cdp, button, { dryRun: true });
-}
-async function clickButtonOrMenu(cdp, button, menu, waitMs = 600) {
-  if (await clickButton(cdp, button)) return true;
-  if (!await clickButton(cdp, menu)) return false;
-  await delay(waitMs);
-  return clickButton(cdp, button);
-}
-async function fillField(cdp, d, value, hint, opts = {}) {
-  const sel = d.ref ? `[data-lbc-ref="${d.ref}"]` : d.selector;
-  if (!sel) return { ok: false, reason: "gone" };
-  if (d.type === "file") return { ok: false, reason: "unsupported" };
-  return cdp.evaluate(
-    `(async () => {
-        /* fill-field */
-        const norm = ${NORM_JS};
-        const pick = ${opts.exact ? "(labels, value) => labels.findIndex((l) => norm(l) === norm(value))" : PICK_JS};
-        const visible = ${VISIBLE_JS};
-        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-        const TYPE = ${JSON.stringify(d.type)}, VALUE = ${JSON.stringify(value)}, HINT = ${JSON.stringify(hint ?? "")};
-        const ADDRESS = ${opts.address === true}, MINR = ADDRESS ? ${ADDRESS_MIN_OVERLAP} : 0;
-        const el = document.querySelector(${JSON.stringify(sel)});
-        if (!el) return { ok: false, reason: 'gone' };
-        const txt = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\\s+/g, ' ').trim();
-        const setVal = (input, v) => {
-          const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-          if (desc && desc.set) desc.set.call(input, v); else input.value = v;
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-        };
-        const block = (s) => String(s == null ? '' : s).replace(/\\r\\n?/g, '\\n').trim();
-        const truthy = /^(true|1|oui|yes|on)$/i.test(VALUE.trim());
-        if (el.scrollIntoView) el.scrollIntoView({ block: 'center' });
-        if (TYPE === 'text') {
-          if (el.focus) el.focus();
-          setVal(el, VALUE);
-          el.dispatchEvent(new Event('blur', { bubbles: true }));
-          return norm(el.value) === norm(VALUE) ? { ok: true, detail: el.value } : { ok: false, reason: 'not-applied', detail: el.value };
-        }
-        if (TYPE === 'textarea') {
-          // Replaces whatever is there (live 2026-11: Leboncoin's own AI description).
-          if (el.focus) el.focus();
-          setVal(el, VALUE);
-          await sleep(100);
-          if (block(el.value) !== block(VALUE) && document.execCommand) {
-            el.focus();
-            if (el.select) el.select();
-            document.execCommand('insertText', false, VALUE);
-            await sleep(100);
-          }
-          el.dispatchEvent(new Event('blur', { bubbles: true }));
-          return block(el.value) === block(VALUE) ? { ok: true, detail: 'exact (' + el.value.length + ' chars)' } : { ok: false, reason: 'not-applied', detail: el.value.slice(0, 80) };
-        }
-        if (TYPE === 'select') {
-          const opts = Array.from(el.options);
-          const i = pick(opts.map((o) => o.textContent || o.value), VALUE);
-          if (i < 0) return { ok: false, reason: 'no-option' };
-          el.value = opts[i].value;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          return { ok: true, detail: txt(opts[i]) };
-        }
-        if (TYPE === 'combobox') {
-          const input = el.matches('input, textarea') ? el : (el.querySelector('input') || el);
-          const lbId = input.getAttribute('aria-controls') || el.getAttribute('aria-controls') || '';
-          // The listbox is mounted but hidden until opened: read its options regardless of visibility.
-          const listOptions = () => {
-            const lb = lbId ? document.getElementById(lbId) : null;
-            return Array.from((lb || document).querySelectorAll('[role="option"]')).filter((o) => o.getAttribute('aria-disabled') !== 'true' && (lb || visible(o)));
-          };
-          const shows = (label) => norm(input.value) !== '' && norm(input.value) === norm(label);
-          const settle = async (label) => { for (let t = 0; t < 10; t++) { if (shows(label)) return true; await sleep(150); } return false; };
-          const open = async () => {
-            if (input.focus) input.focus();
-            input.click();
-            await sleep(250);
-            if (input.getAttribute('aria-expanded') !== 'true') {
-              const toggle = lbId ? Array.from(document.querySelectorAll('button[aria-controls]')).find((b) => b.getAttribute('aria-controls') === lbId) : null;
-              if (toggle) { toggle.click(); await sleep(250); }
-            }
-          };
-          const choose = async (o, label) => {
-            o.click();
-            if (await settle(label)) return true;
-            // Some lists react to the pointer sequence, not to click() alone.
-            for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) o.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
-            return settle(label);
-          };
-          if (!ADDRESS && input.matches('input, textarea')) {
-            // \u2500\u2500 list combobox: by meaning, no typing \u2500\u2500
-            let labels = listOptions().map(txt);
-            const i = pick(labels, VALUE);
-            if (labels.length && i < 0) return { ok: false, reason: 'no-option', detail: labels.slice(0, 8).join(' | ') };
-            if (i >= 0) {
-              const want = labels[i];
-              if (shows(want)) return { ok: true, detail: want };
-              if (input.value) {
-                // A different (prefilled) value filters the list: clear it first.
-                const box = input.closest('[data-rhf-name]') || (input.parentElement && input.parentElement.parentElement) || document;
-                const clear = Array.from(box.querySelectorAll('button[aria-label]')).find((b) => /^effacer/.test(norm(b.getAttribute('aria-label'))));
-                if (clear) { clear.click(); await sleep(250); }
-                if (input.value) { setVal(input, ''); await sleep(150); }
-              }
-              await open();
-              const options = listOptions();
-              labels = options.map(txt);
-              let j = labels.findIndex((l) => norm(l) === norm(want));
-              if (j < 0) j = pick(labels, VALUE);
-              if (j >= 0 && (await choose(options[j], labels[j]))) return { ok: true, detail: labels[j] };
-              // Fall through: type it, like a free-text combobox.
-            }
-          }
-          if (input.focus) input.focus();
-          input.click();
-          await sleep(150);
-          if (input.matches('input, textarea')) setVal(input, VALUE);
-          // Options can load asynchronously (address geocoding, \u22481\u20133 s live) and the
-          // list first shows STALE entries: poll until an option MATCHES (~6 s max).
-          let options = [], labels = [], i = -1;
-          for (let t = 0; t < ${Math.max(1, Math.ceil((opts.optionWaitMs ?? 6e3) / 200))}; t++) {
-            options = listOptions().filter(visible);
-            labels = options.map(txt);
-            i = pick(labels, VALUE, MINR);
-            if (i < 0 && HINT) i = pick(labels, HINT, MINR);
-            if (i >= 0) break;
-            await sleep(200);
-          }
-          if (!options.length) {
-            // Free-text combobox: the typed value stands (an address must be PICKED).
-            return input.value && !ADDRESS ? { ok: true, detail: input.value } : { ok: false, reason: 'no-option' };
-          }
-          if (i < 0) return { ok: false, reason: 'no-option', detail: labels.slice(0, 8).join(' | ') };
-          if (await choose(options[i], labels[i])) return { ok: true, detail: labels[i] };
-          // The input may show a formatted variant of the label: accept it when it still matches.
-          return input.value && pick([input.value], VALUE, MINR) === 0 ? { ok: true, detail: input.value } : { ok: false, reason: 'not-applied', detail: input.value };
-        }
-        if (TYPE === 'radiogroup' || TYPE === 'radio') {
-          const group = TYPE === 'radio' ? (el.closest('[role="radiogroup"]') || el.parentElement) : el;
-          const radios = Array.from(group.querySelectorAll('[role="radio"], input[type="radio"]')).filter((o) => o.getAttribute('aria-hidden') !== 'true');
-          const labelOf = (o) => {
-            const lb = o.getAttribute('aria-labelledby');
-            const viaFor = o.id ? document.querySelector('label[for="' + o.id.replace(/([^\\w-])/g, '\\\\$1') + '"]') : null;
-            return o.getAttribute('aria-label') || (lb ? lb.split(/\\s+/).map((id) => txt(document.getElementById(id))).join(' ') : '') || txt(o) || txt(viaFor) || o.value || '';
-          };
-          const labels = radios.map(labelOf);
-          const i = pick(labels, VALUE);
-          if (i < 0) return { ok: false, reason: 'no-option', detail: labels.join(' | ') };
-          radios[i].click();
-          return { ok: true, detail: labels[i] };
-        }
-        if (TYPE === 'checkbox' || TYPE === 'switch') {
-          const isOn = () => (el.getAttribute('role') ? el.getAttribute('aria-checked') === 'true' : !!el.checked);
-          if (isOn() !== truthy) el.click();
-          await sleep(150);
-          return isOn() === truthy ? { ok: true, detail: String(truthy) } : { ok: false, reason: 'not-applied' };
-        }
-        if (el.getAttribute('contenteditable') === 'true') {
-          el.focus();
-          el.textContent = VALUE;
-          el.dispatchEvent(new InputEvent('input', { bubbles: true }));
-          return { ok: true, detail: VALUE };
-        }
-        return { ok: false, reason: 'unsupported' };
-      })()`,
-    true
-  ).then((r) => r ?? { ok: false, reason: "error" }).catch(() => ({ ok: false, reason: "error" }));
-}
-async function currentUrl(cdp) {
-  return cdp.evaluate("location.href", false).catch(() => "");
-}
-async function firstAdLink(cdp) {
-  return cdp.evaluate(`(() => { const a = document.querySelector('a[href*="/ad/"]'); return a ? a.href : ''; })()`, false).catch(() => "");
-}
-async function probeLoggedIn(cdp, opts) {
-  const signals = [];
-  const domSel = await resolveSelector(cdp, opts.loggedInSelectors);
-  if (domSel) signals.push(`dom:${domSel}`);
-  if (await pageHasText(cdp, opts.loggedInTextMarkers)) signals.push("text");
-  const loggedOutSignals = [];
-  if (!signals.length && opts.loggedOutSelectors?.length) {
-    const out = await resolveSelector(cdp, opts.loggedOutSelectors);
-    if (out) loggedOutSignals.push(`dom:${out}`);
-  }
-  return { loggedIn: signals.length > 0, signals, loggedOutSignals };
-}
-async function pageHasText(cdp, markers) {
-  return cdp.evaluate(
-    `(() => { const n = ${NORM_JS}; const t = ' ' + n(document.body.innerText || document.body.textContent || '') + ' '; return ${JSON.stringify(markers)}.map(n).filter(Boolean).some((m) => t.includes(' ' + m + ' ')); })()`,
-    false
-  ).catch(() => false);
-}
-async function countElements(cdp, candidates) {
-  return cdp.evaluate(
-    `(() => { const s = new Set(); for (const c of ${JSON.stringify(candidates)}) { try { document.querySelectorAll(c).forEach((e) => s.add(e)); } catch (e) {} } return s.size; })()`,
-    false
-  ).catch(() => 0);
-}
-async function uploadPhotos(cdp, fileInputCandidates, absPaths, thumbnailCandidates = []) {
-  const sel = await resolveSelector(cdp, fileInputCandidates);
-  if (!sel || absPaths.length === 0) return 0;
-  const before = thumbnailCandidates.length ? await countElements(cdp, thumbnailCandidates) : 0;
-  await cdp.send("DOM.enable").catch(() => {
-  });
-  const doc = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }).catch(() => null);
-  const rootId = doc?.root?.nodeId;
-  if (!rootId) return 0;
-  const found = await cdp.send("DOM.querySelector", { nodeId: rootId, selector: sel }).catch(() => null);
-  const nodeId = found?.nodeId;
-  if (!nodeId) return 0;
-  await cdp.send("DOM.setFileInputFiles", { nodeId, files: absPaths }).catch(() => {
-  });
-  let landed = 0;
-  for (let i = 0; i < 10; i++) {
-    const inInput = await cdp.evaluate(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); return el && el.files ? el.files.length : 0; })()`, false).catch(() => 0);
-    const thumbs = thumbnailCandidates.length ? await countElements(cdp, thumbnailCandidates) - before : 0;
-    landed = Math.min(absPaths.length, Math.max(inInput, thumbs));
-    if (landed >= absPaths.length) break;
-    await delay(500);
-  }
-  return landed;
-}
-var NORM_JS, VISIBLE_JS, PICK_JS;
-var init_deposit_form = __esm({
-  "src/deposit-form.ts"() {
-    "use strict";
-    init_field_match();
-    init_utils();
-    NORM_JS = `(s) => String(s == null ? '' : s).normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()`;
-    VISIBLE_JS = `(el) => !!el && el.getAttribute('aria-hidden') !== 'true' && !!(el.offsetParent !== null || (el.getClientRects && el.getClientRects().length))`;
-    PICK_JS = `(labels, wanted, minOverlap) => {
-  const n = ${NORM_JS};
-  const w = n(wanted);
-  if (!w || !labels.length) return -1;
-  const strict = !!minOverlap;
-  const L = labels.map(n);
-  const nums = strict ? w.split(' ').filter((t) => /^\\d+$/.test(t)) : [];
-  const ok = (o) => !!o && nums.every((x) => (' ' + o + ' ').includes(' ' + x + ' '));
-  const tiers = [(o) => o === w, (o) => o.startsWith(w) || (!strict && o.length > 2 && w.startsWith(o)), (o) => o.includes(w) || (!strict && o.length > 2 && w.includes(o))];
-  for (const t of tiers) { const i = L.findIndex((o) => ok(o) && t(o)); if (i >= 0) return i; }
-  const wt = new Set(w.split(' ').filter((x) => x.length > 1));
-  let best = -1, bs = (strict ? Math.max(1, Math.ceil(wt.size * minOverlap)) : 1) - 1;
-  L.forEach((o, i) => { if (!ok(o)) return; const s = Array.from(new Set(o.split(' '))).filter((x) => wt.has(x)).length; if (s > bs || (s === bs && s > 0 && best >= 0 && o.length < L[best].length)) { best = i; bs = s; } });
-  return best;
-}`;
-  }
-});
-
 // src/screenshot.ts
 import { mkdirSync, writeFileSync as writeFileSync2 } from "fs";
 import { join } from "path";
@@ -7798,13 +8035,13 @@ async function checkLogin(cdp) {
     if (DEPOSIT.loginUrlPattern.test(url)) return { loggedIn: false, loggedOut: true, signals: ["url:login"], url };
     if (!AUTH.leboncoinHostPattern.test(url)) return { loggedIn: false, loggedOut: true, signals: ["url:offsite-auth"], url };
   }
-  let probe = await probeLoggedIn(cdp, AUTH);
-  if (!probe.loggedIn) {
+  let probe2 = await probeLoggedIn(cdp, AUTH);
+  if (!probe2.loggedIn) {
     await delay(REPROBE_DELAY_MS);
-    probe = await probeLoggedIn(cdp, AUTH);
+    probe2 = await probeLoggedIn(cdp, AUTH);
   }
-  if (probe.loggedIn) return { loggedIn: true, loggedOut: false, signals: probe.signals, url };
-  if (probe.loggedOutSignals.length) return { loggedIn: false, loggedOut: true, signals: probe.loggedOutSignals.map((s) => `logged-out:${s}`), url };
+  if (probe2.loggedIn) return { loggedIn: true, loggedOut: false, signals: probe2.signals, url };
+  if (probe2.loggedOutSignals.length) return { loggedIn: false, loggedOut: true, signals: probe2.loggedOutSignals.map((s) => `logged-out:${s}`), url };
   const loggedOut = await pageHasText(cdp, AUTH.loginRequiredTextMarkers);
   return { loggedIn: false, loggedOut, signals: loggedOut ? ["text:login"] : [], url };
 }
@@ -8264,7 +8501,8 @@ function exactOption(target) {
 }
 function holds(f, target, value) {
   if (target === "location") return !!String(f.value ?? "").trim() && pickOption([f.value], value, { minOverlap: ADDRESS_MIN_OVERLAP }) === 0;
-  if (exactOption(target)) return normalizeText(f.value) === normalizeText(value);
+  if (exactOption(target)) return normalizeText(shownText(f)) === normalizeText(value);
+  if (target === "price" && parsePrice(String(f.value ?? "")) === Number(value)) return true;
   return valueAlreadySet(f, value);
 }
 function bare(label) {
@@ -8412,10 +8650,12 @@ async function runWizard(cdp, a, opts) {
     };
     unmatched(await fillPass(cdp, a, map, st));
     if (opts.photos.length && result.uploadedPhotos === 0 && map.fields.some((f) => f.type === "file")) {
+      opts.checkPhotos?.();
       result.uploadedPhotos = await uploadPhotos(cdp, DEPOSIT.photoFileInput, opts.photos, DEPOSIT.photoThumbnails);
       if (result.uploadedPhotos < opts.photos.length) {
         if (await clickButton(cdp, DEPOSIT.photoAddButton)) {
           await delay(800);
+          opts.checkPhotos?.();
           result.uploadedPhotos = Math.max(result.uploadedPhotos, await uploadPhotos(cdp, DEPOSIT.photoFileInput, opts.photos, DEPOSIT.photoThumbnails));
         }
       }
@@ -8473,6 +8713,15 @@ async function runWizard(cdp, a, opts) {
       result.error = "DPE is pending but the form already contains a rating. Ask the user to clear or verify it.";
       break;
     }
+    const exemption = await unchosenExemption(cdp, a.attributes);
+    const legal = exemption ? exemptionError(exemption) : estate ? gradeMismatch(filledMap, estate.values, !!opts.edit) : null;
+    if (legal) {
+      result.steps.push({ index, title: filledMap.step?.title ?? "", url, fills: st.fills, unresolvedRequired, final: false, formMap: filledMap });
+      await opts.shotLog?.shot(cdp, `step-${String(index).padStart(2, "0")}`);
+      result.stop = "stuck";
+      result.error = legal;
+      break;
+    }
     const final = finalAtEntry || await isOnFinalStep(cdp, finalOpts, filledMap);
     result.steps.push({ index, title: filledMap.step?.title ?? "", url, fills: st.fills, unresolvedRequired, final, formMap: filledMap });
     await opts.shotLog?.shot(cdp, `step-${String(index).padStart(2, "0")}`);
@@ -8518,6 +8767,7 @@ var init_deposit_wizard = __esm({
     init_deposit_form();
     init_field_match();
     init_form_introspect();
+    init_price();
     init_real_estate();
     init_logger();
     init_readiness();
@@ -8630,7 +8880,29 @@ function logFillReport(r) {
   for (const n of r.notes ?? []) logger.info(`Note: ${n}`);
   if (r.missing.length) logger.warn(`Ask the user about: ${r.missing.join(", ")}`);
 }
-async function waitForPublished(cdp, timeoutMs) {
+async function linkedAdIds(cdp) {
+  return new Set((await adLinks(cdp)).map((l) => adIdFromUrl(l.url)).filter((id) => !!id));
+}
+async function publishedAd(cdp, title, seen) {
+  const own = normalizeText(title);
+  const names = (text) => !!own && ` ${normalizeText(text)} `.includes(` ${own} `);
+  const href = await currentUrl(cdp);
+  const id = adIdFromUrl(href);
+  if (id) {
+    if (seen.has(id)) return null;
+    const ours = (await pageHeadings(cdp)).some(names) || await pageHasText(cdp, DEPOSIT.publishedMarkers);
+    return ours ? { url: href, id } : null;
+  }
+  if (!DEPOSIT.confirmedUrlPattern.some((re) => re.test(href))) return null;
+  const linkedToUs = /* @__PURE__ */ new Map();
+  for (const l of await adLinks(cdp)) {
+    const linked = adIdFromUrl(l.url);
+    if (linked && !seen.has(linked) && names(l.text)) linkedToUs.set(linked, l.url);
+  }
+  const [only] = linkedToUs;
+  return linkedToUs.size === 1 && only ? { id: only[0], url: only[1] } : {};
+}
+async function waitForPublished(cdp, timeoutMs, title, seen) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     await delay(2e3);
@@ -8639,17 +8911,8 @@ async function waitForPublished(cdp, timeoutMs) {
       await waitForCaptchaResolution(cdp);
       continue;
     }
-    const href = await currentUrl(cdp);
-    for (const re of DEPOSIT.publishedUrlPattern) {
-      const m = href.match(re);
-      if (m?.[1]) return { url: href, id: m[1] };
-    }
-    for (const re of DEPOSIT.confirmedUrlPattern) {
-      if (re.test(href)) {
-        const adHref = await firstAdLink(cdp);
-        return { url: adHref || href, id: adIdFromUrl(adHref || href) ?? "" };
-      }
-    }
+    const ad = await publishedAd(cdp, title, seen);
+    if (ad) return ad;
   }
   return null;
 }
@@ -8672,17 +8935,37 @@ async function runPublish(annoncesDir, slug, opts = {}, deps = {}) {
     cdp.disconnect();
   }
 }
+async function preview(cdp, a, photos) {
+  const missing = REPORTED_FIELDS.filter(([logical, , required]) => required && (logical === "category" ? !a.category : logicalValue(a, logical) === null)).map(
+    ([logical, name]) => logical === "location" ? ADDRESS_MISSING : `${name} (missing in annonce)`
+  );
+  const map = await introspectForm(cdp);
+  for (const m of matchFields(map, a).matches) {
+    if (m.target.kind === "logical" && m.target.name === "photos") continue;
+    logger.info(`  would fill \xAB ${m.field.label || m.field.key} \xBB with "${m.value.slice(0, 80)}"`);
+  }
+  for (const p of photos) logger.info(`  would upload ${p}`);
+  if (missing.length) logger.warn(`Ask the user about: ${missing.join(", ")}`);
+  logger.info("Dry run \u2014 nothing clicked, typed, uploaded or written. Every step of the form: --diagnostic (fills it, submits nothing).");
+  return { ok: false, reason: "dry-run", missing };
+}
 async function drive(cdp, dir, a, photos, opts) {
   const auth = await ensureLoggedIn(cdp);
   if (!auth.ok) {
     logger.error("Not logged in to Leboncoin \u2014 run `login` (or log in once in the opened browser), then retry.");
-    if (opts.screenshot !== false) await captureScreenshot(cdp, path11.join(dir, "auth-state.png"));
+    if (opts.screenshot !== false && !opts.dryRun) await captureScreenshot(cdp, path11.join(dir, "auth-state.png"));
     return { ok: false, reason: "login-required" };
   }
   if (await isOnCaptcha(cdp)) await waitForCaptchaResolution(cdp);
+  if (opts.dryRun) return preview(cdp, a, photos);
   const shotLog = new ShotLog(dir);
   if (opts.shots) await shotLog.shot(cdp, "00-initial");
-  const report = await fillForm(cdp, a, photos, opts.shots ? shotLog : void 0);
+  const checkPhotos = () => {
+    const allowed = new Set(resolvePhotoPaths(dir, a));
+    const gone = photos.find((p) => !allowed.has(p));
+    if (gone) throw new Error(`annonce "${a.slug}": ${gone} is no longer one of its photos \u2014 nothing was uploaded`);
+  };
+  const report = await fillForm(cdp, a, photos, opts.shots ? shotLog : void 0, { checkPhotos });
   if (report.wizard?.stop === "login-required") {
     logger.error("The session was logged out during the deposit \u2014 run `login`, then retry.");
     return { ok: false, reason: "login-required", report };
@@ -8725,12 +9008,8 @@ async function drive(cdp, dir, a, photos, opts) {
     for (const m of report.missing) logger.error(`  - ${m}`);
     return { ok: false, reason: "incomplete", report, missing: report.missing };
   }
-  if (opts.dryRun) {
-    logFillReport(report);
-    logger.info("Dry run \u2014 form filled, nothing submitted.");
-    return { ok: false, reason: "dry-run", report, missing: report.missing };
-  }
   const timeoutMs = opts.timeoutSubmitMs ?? DEFAULT_SUBMIT_TIMEOUT_MS;
+  const seen = await linkedAdIds(cdp);
   if (opts.yes) {
     if (report.wizard?.stop !== "final") {
       logger.error(
@@ -8738,6 +9017,13 @@ async function drive(cdp, dir, a, photos, opts) {
       );
       return { ok: false, reason: "form-error", error: `wizard stopped before the final step (${report.wizard?.stop})`, report, missing: report.missing };
     }
+    const refuse = (error) => {
+      logger.error(`${error} \u2014 not submitting.`);
+      return { ok: false, reason: "form-error", error, report, missing: report.missing };
+    };
+    if (!report.fields.some((f) => f.field === "price" && f.filled)) return refuse(`the price (${a.price} \u20AC) is not confirmed on the form`);
+    const exemption = await unchosenExemption(cdp, a.attributes);
+    if (exemption) return refuse(exemptionError(exemption));
     const estate = !!realEstateKind(a.category);
     const current = await introspectForm(cdp);
     const safeToSubmit = estate ? estateStep(current) === "contact" && await pageHasText(cdp, [ESTATE_FOOTER]) && report.missing.length === 0 && readiness.ready : estateStep(current) !== "contact" && await isOnFinalStep(cdp, {}, current);
@@ -8765,7 +9051,7 @@ async function drive(cdp, dir, a, photos, opts) {
     );
     logger.info(`Waiting up to ${Math.ceil(timeoutMs / 6e4)} min for you to publish (--timeout-submit <ms>)\u2026`);
   }
-  const published = await waitForPublished(cdp, timeoutMs);
+  const published = await waitForPublished(cdp, timeoutMs, a.title, seen);
   if (!published) {
     logger.warn(
       cdp.closed ? "The browser tab was closed before a published ad was seen. If you did publish it, run `record` with its URL." : "Did not detect a published ad before the timeout."
@@ -8777,11 +9063,15 @@ async function drive(cdp, dir, a, photos, opts) {
   report.shots = shotLog.entries();
   a.status = "published";
   a.leboncoin_url = published.url;
-  if (published.id) a.leboncoin_id = published.id;
+  a.leboncoin_id = published.id;
   a.published_at = (/* @__PURE__ */ new Date()).toISOString();
   writeAnnonce(dir, a);
-  logger.success(`Published: ${published.url}`);
-  return { ok: true, leboncoin_id: published.id || void 0, leboncoin_url: published.url, report };
+  if (published.url) logger.success(`Published: ${published.url}`);
+  else {
+    const record = shellCommand("leboncoin", "record", a.slug, "--url", "<ad url>");
+    logger.warn(`Published, but the page does not say which ad is ours. Take its URL from \xAB mes annonces \xBB, then: ${record}`);
+  }
+  return { ok: true, leboncoin_id: published.id, leboncoin_url: published.url, report };
 }
 var DEFAULT_SUBMIT_TIMEOUT_MS, REPORTED_FIELDS, ADDRESS_MISSING;
 var init_publish = __esm({
@@ -8800,6 +9090,7 @@ var init_publish = __esm({
     init_readiness();
     init_screenshot();
     init_selectors();
+    init_shell();
     init_utils();
     init_validate();
     DEFAULT_SUBMIT_TIMEOUT_MS = 15 * 60 * 1e3;
@@ -8816,94 +9107,337 @@ var init_publish = __esm({
   }
 });
 
+// src/ad-scope.ts
+function scopeJs(target) {
+  return `
+  /* ad-scope */
+  const norm = ${NORM_JS};
+  const visible = ${VISIBLE_JS};
+  const ID = ${JSON.stringify(target.id)};
+  const TITLE = norm(${JSON.stringify(target.title)});
+  const NEVER = ${JSON.stringify(MANAGE.neverClick)}.map(norm);
+  const FILLER = new Set('l la le les cette mon ma mes votre vos annonce annonces de du des d pour sur a'.split(' '));
+  const VAGUE = new Set('voir plus en savoir detail details photo photos'.split(' '));
+  const POPUP = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], dialog[open], [aria-modal="true"]';
+  const DIALOG = '[role="dialog"], [role="alertdialog"], dialog[open], [aria-modal="true"]';
+  const LIVE = '[role="status"], [role="alert"], [aria-live="polite"], [aria-live="assertive"]';
+  const ITEM = 'li, article, tr, [role="listitem"], [role="article"], [role="row"]';
+  const CONTROL = 'button, a, [role="button"], [role="menuitem"], input[type="submit"], input[type="button"]';
+  const uniq = (list) => Array.from(new Set(list));
+  const raw = (el) => (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+  const pad = (s) => ' ' + s + ' ';
+  const has = (t, x) => !!x && pad(t).includes(pad(x));
+
+  /** The ad id a Leboncoin URL points at (exact path segment or parameter, never a substring), else ''. */
+  const adId = (href) => {
+    let u;
+    try { u = new URL(href, location.href); } catch (e) { return ''; }
+    if (!/^https?:$/.test(u.protocol) || !(u.host === location.host || /(^|\\.)leboncoin\\.fr$/.test(u.hostname))) return '';
+    const parts = u.pathname.split('/').filter(Boolean);
+    let own = '';
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const m = parts[i].match(/^(\\d+)(\\.htm)?$/);
+      if (!m) continue;
+      if (m[2] || (parts[0] === 'ad' && i > 0)) return m[1];
+      if (m[1] === ID) own = ID;
+    }
+    for (const [k, v] of u.searchParams) {
+      if (/^(listing|list|ad)_?id$/i.test(k) && /^\\d+$/.test(v)) return v;
+      if (v === ID) own = ID;
+    }
+    return own;
+  };
+  const here = adId(location.href);
+  const links = Array.from(document.querySelectorAll('a[href]')).map((el) => ({ el, id: adId(el.getAttribute('href')) })).filter((l) => l.id);
+  const mixed = (e) => new Set(links.filter((l) => e.contains(l.el)).map((l) => l.id)).size > 1;
+  const isNever = (e) => [norm(raw(e)), norm(e.getAttribute('aria-label'))].some((t) => t && NEVER.some((x) => t.includes(x)));
+  const bulk = Array.from(document.querySelectorAll('input, button, label, [role="checkbox"], [role="button"]')).filter(isNever);
+  // The page itself, not one card of it: headings, tabs, the search box, the \xAB select every ad \xBB bar.
+  const isPage = (e) => e.matches('body, main, [role="main"]') || !!e.querySelector('h1, [role="tablist"], input[type="search"]') || bulk.some((b) => e.contains(b));
+
+  // The other listings' cards, as large as possible; where one has no boundary of its own, its whole surroundings are off limits.
+  const foreign = [];
+  const unclear = [];
+  for (const l of links) {
+    if (l.id === ID) continue;
+    let e = l.el;
+    while (e.parentElement && !isPage(e.parentElement) && !mixed(e.parentElement)) e = e.parentElement;
+    if (e === l.el) unclear.push(e.parentElement || e);
+    foreign.push(e);
+  }
+  // The target's own card, as small as possible.
+  let cards = [];
+  for (const l of links) {
+    if (l.id !== ID) continue;
+    let card = null;
+    for (let e = l.el.parentElement; e && !isPage(e) && !mixed(e); e = e.parentElement) if (e.matches(ITEM)) card = e;
+    for (let e = l.el.parentElement; !card && e && !isPage(e) && !mixed(e); e = e.parentElement) if (e.querySelector('button, [role="button"]')) card = e;
+    if (card) cards.push(card);
+  }
+  cards = uniq(cards).filter((c, i, all) => !all.some((o) => o !== c && o.contains(c)));
+  const inCard = (el) => cards.some((c) => c.contains(el));
+  const offLimits = (el) => foreign.some((f) => f.contains(el)) || (!inCard(el) && unclear.some((u) => u.contains(el)));
+
+  const names = (el) => [norm(raw(el) || el.value), norm(el.getAttribute('aria-label'))].filter(Boolean);
+  const enabled = (el) => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && !isNever(el);
+  const titleWords = new Set(TITLE.split(' ').concat(ID));
+  /** Exact label, or the label followed by nothing but the listing (\xAB Supprimer l'annonce MacBook Air \xBB). */
+  const rank = (el, wanted) => {
+    let best = 0;
+    wanted.forEach((w, i) => {
+      for (const t of names(el)) {
+        if (t === w) best = Math.max(best, 2000 - i);
+        else if (t.startsWith(w + ' ') && t.slice(w.length + 1).split(' ').every((x) => FILLER.has(x) || titleWords.has(x))) best = Math.max(best, 1000 - i);
+      }
+    });
+    return best;
+  };
+  /** Every best match among \`els\` (nested duplicates folded): text first, then the CSS fallbacks. */
+  const pick = (els, btn, css) => {
+    const wanted = btn.textCandidates.map(norm).filter(Boolean);
+    const usable = els.filter(enabled);
+    const scored = usable.map((el) => ({ el, s: rank(el, wanted) })).filter((x) => x.s);
+    const top = Math.max(0, ...scored.map((x) => x.s));
+    let out = scored.filter((x) => x.s === top).map((x) => x.el);
+    if (!out.length && css) {
+      const words = new Set(wanted.join(' ').split(' '));
+      for (const sel of btn.css) {
+        out = usable.filter((el) => {
+          try { if (!el.matches(sel)) return false; } catch (e) { return false; }
+          // A selector on the label only finds what the label says: \xAB Mettre la vid\xE9o en pause \xBB is not \xAB Pause \xBB.
+          return !/aria-label/.test(sel) || names(el).every((t) => t.split(' ').every((x) => words.has(x) || FILLER.has(x) || titleWords.has(x)));
+        });
+        if (out.length) break;
+      }
+    }
+    return out.filter((el) => !out.some((o) => o !== el && el.contains(o)));
+  };
+  const controls = (root) => Array.from(root.querySelectorAll(CONTROL));
+  const siteChrome = (el) => {
+    const c = el.closest('header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"]');
+    return !!c && !c.closest('main, article, [role="main"]');
+  };
+  /** The control for \`btn\` that acts on the target, and on nothing else. */
+  const resolve = (btn, css) => {
+    for (const c of cards) {
+      const own = pick(controls(c), btn, css);
+      if (own.length) return { el: own[0] };
+    }
+    if (here !== ID) return { el: null };
+    const page = pick(controls(document.body).filter((el) => !offLimits(el) && !siteChrome(el) && !el.closest(POPUP)), btn, css);
+    return page.length === 1 ? { el: page[0] } : { el: null, ambiguous: page.length > 1 };
+  };
+
+  const popups = (sel) => {
+    const open = Array.from(document.querySelectorAll(sel || POPUP)).filter(visible);
+    return open.filter((p) => !open.some((o) => o !== p && o.contains(p)));
+  };
+  const sign = (el) => norm(raw(el)).slice(0, 600);
+  const fresh = (before, sel) => popups(sel).filter((p) => !p.hasAttribute('data-lbc-seen') && !before.popups.includes(sign(p)));
+  /** Does this block talk about another listing? (its link, its title, or a quoted name that is not the target's) */
+  const namesOther = (el, before) => {
+    if (links.some((l) => l.id !== ID && el.contains(l.el))) return true;
+    const text = raw(el);
+    const t = norm(text);
+    if (before.own.some((o) => has(t, o)) || has(t, ID)) return false;
+    if (before.others.some((o) => has(t, o))) return true;
+    const labels = controls(el).flatMap(names);
+    for (const m of text.matchAll(/[\xAB\u201C"]\\s*([^\xAB\xBB\u201C\u201D"]{3,}?)\\s*[\xBB\u201D"]/g)) {
+      const q = norm(m[1]);
+      if (q && !labels.includes(q) && !before.own.some((o) => o.startsWith(q))) return true;
+    }
+    return false;
+  };
+  /** The innermost visible elements saying one of \`markers\`, outside other listings' cards and controls. */
+  const say = (markers) => {
+    const wanted = markers.map(norm).filter(Boolean);
+    const says = (el) => { const t = norm(raw(el)); return wanted.some((m) => has(t, m)); };
+    const walk = (el) => {
+      if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName) || !says(el)) return [];
+      const inner = Array.from(el.children).filter(says);
+      if (inner.length) return inner.flatMap(walk);
+      if (!visible(el) || el.closest(CONTROL) || offLimits(el)) return [];
+      // On a page that is not the target's own, a list item we cannot name may be another listing.
+      if (here !== ID && el.closest(ITEM) && !inCard(el) && !el.closest(LIVE)) return [];
+      return [el];
+    };
+    return walk(document.body);
+  };
+  const telling = (t) => t.length >= 4 && t.split(' ').some((x) => !FILLER.has(x) && !VAGUE.has(x));
+  const snapshot = (watch) => {
+    const others = links.filter((l) => l.id !== ID).map((l) => norm(raw(l.el)))
+      .concat(foreign.flatMap((f) => Array.from(f.querySelectorAll('h2, h3, h4')).map((h) => norm(raw(h)))));
+    const own = links.filter((l) => l.id === ID).map((l) => norm(raw(l.el)));
+    if (here === ID) own.push(...Array.from(document.querySelectorAll('h1')).map((h) => norm(raw(h))));
+    const mine = uniq([TITLE].concat(own)).filter(telling);
+    const hits = say(watch.markers || []);
+    const before = {
+      popups: popups().map(sign),
+      own: mine,
+      others: uniq(others).filter((o) => telling(o) && !mine.includes(o)),
+      hits: hits.length,
+      flipped: watch.flippedTo ? !!resolve(watch.flippedTo, false).el : false,
+    };
+    popups().forEach((p) => p.setAttribute('data-lbc-seen', '1'));
+    hits.forEach((h) => h.setAttribute('data-lbc-seen', '1'));
+    return before;
+  };
+`;
+}
+async function probe(cdp, target, body, fallback) {
+  return cdp.evaluate(`(() => {${scopeJs(target)}${body}})()`, false).then((r) => r ?? fallback).catch(() => fallback);
+}
+async function hasOwnControl(cdp, target, button) {
+  return probe(cdp, target, `return !!resolve(${JSON.stringify(button)}, true).el;`, false);
+}
+async function clickOwnControl(cdp, target, button, watch = {}) {
+  return probe(
+    cdp,
+    target,
+    `const r = resolve(${JSON.stringify(button)}, true);
+     if (!r.el) return { clicked: false, ambiguous: !!r.ambiguous };
+     const before = snapshot(${JSON.stringify(watch)});
+     r.el.click();
+     return { clicked: true, before };`,
+    { clicked: false }
+  );
+}
+async function clickInOpenedMenu(cdp, target, button, opened, watch = {}) {
+  return probe(
+    cdp,
+    target,
+    `const opened = ${JSON.stringify(opened)};
+     if (here && here !== ID) return { clicked: false };
+     const menus = fresh(opened);
+     if (menus.length > 1) return { clicked: false, ambiguous: true };
+     const root = menus[0];
+     if (!root || namesOther(root, opened)) return { clicked: false };
+     const el = pick(controls(root).concat(Array.from(root.querySelectorAll('[role="option"]'))), ${JSON.stringify(button)}, true)[0];
+     if (!el) return { clicked: false };
+     const before = snapshot(${JSON.stringify(watch)});
+     before.own = opened.own.concat(before.own);
+     before.others = opened.others.concat(before.others);
+     el.click();
+     return { clicked: true, before };`,
+    { clicked: false }
+  );
+}
+async function confirmOwnDialog(cdp, target, confirm, before) {
+  return probe(
+    cdp,
+    target,
+    `const before = ${JSON.stringify(before)};
+     const dialogs = fresh(before, DIALOG);
+     if (!dialogs.length) return 'none';
+     if (dialogs.length > 1 || (here && here !== ID) || namesOther(dialogs[0], before)) return 'refused';
+     const el = pick(controls(dialogs[0]), ${JSON.stringify(confirm)}, true)[0];
+     if (!el) return 'none';
+     el.click();
+     return 'clicked';`,
+    "none"
+  );
+}
+async function ownProof(cdp, target, proof, before) {
+  return probe(
+    cdp,
+    target,
+    `const before = ${JSON.stringify(before)}, proof = ${JSON.stringify(proof)};
+     if (here && here !== ID) return null;
+     const hits = say(proof.markers);
+     if (hits.length > before.hits && hits.some((h) => !h.hasAttribute('data-lbc-seen') && !namesOther(h.closest(LIVE) || h.closest(DIALOG) || h, before))) return 'confirmation-text';
+     if (proof.flippedTo && !before.flipped && resolve(proof.flippedTo, false).el && !(proof.control && resolve(proof.control, false).el)) return 'control-flipped';
+     return null;`,
+    null
+  );
+}
+async function saysGone(cdp, target, markers) {
+  return probe(cdp, target, `return !(here && here !== ID) && say(${JSON.stringify(markers)}).length > 0;`, false);
+}
+async function pageMayBeTarget(cdp, target) {
+  return probe(cdp, target, "return !here || here === ID;", false);
+}
+var init_ad_scope = __esm({
+  "src/ad-scope.ts"() {
+    "use strict";
+    init_deposit_form();
+    init_selectors();
+  }
+});
+
 // src/manage-actions.ts
 async function navigate(cdp, url, settleMs = 3e3) {
   await cdp.send("Page.enable").catch(() => {
   });
-  await cdp.send("Page.navigate", { url }).catch(() => {
-  });
+  const loaded2 = await cdp.send("Page.navigate", { url }).then((r) => !r?.errorText).catch(() => false);
   await delay(settleMs);
+  return loaded2;
 }
-async function clickInAdCard(cdp, adId, button) {
-  return cdp.evaluate(
-    `(() => {
-        /* click-in-ad-card */
-        const n = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-        const visible = (el) => !!(el.offsetParent !== null || (el.getClientRects && el.getClientRects().length));
-        const link = Array.from(document.querySelectorAll('a[href]')).find((a) => a.getAttribute('href').includes(${JSON.stringify(adId)}));
-        if (!link) return false;
-        let card = link;
-        for (let i = 0; i < 8 && card.parentElement; i++) {
-          card = card.parentElement;
-          if (card.matches('li, article, [role="listitem"], [role="row"]') || card.querySelectorAll('button, [role="button"]').length >= 1) break;
-        }
-        const wanted = ${JSON.stringify(button.textCandidates)}.map(n);
-        const never = ${JSON.stringify(MANAGE.neverClick)}.map(n);
-        const forbidden = (e) => [n(e.innerText || e.textContent), n(e.getAttribute('aria-label'))].some((t) => t && never.some((x) => t.includes(x)));
-        const els = Array.from(card.querySelectorAll('button, [role="button"], [role="menuitem"], a')).filter((e) => visible(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true' && !forbidden(e));
-        for (const w of wanted) {
-          const el = els.find((e) => { const t = n(e.innerText || e.textContent); const a = n(e.getAttribute('aria-label')); return t === w || a === w || t.startsWith(w + ' ') || a.startsWith(w + ' '); });
-          if (el) { el.click(); return true; }
-        }
-        return false;
-      })()`,
-    false
-  ).catch(() => false);
+function idInAdUrl(url) {
+  return url.match(/\/ad\/(?:[^/?#]+\/)?(\d+)(?:\.htm)?(?:[/?#]|$)/)?.[1] ?? url.match(/\/(\d+)\.htm(?:[?#]|$)/)?.[1] ?? null;
 }
-async function clickManageControl(cdp, adId, button) {
-  if (await clickButtonOrMenu(cdp, button, MANAGE.overflowMenu)) return true;
+function targetOf(a) {
+  const id = a.leboncoin_id ?? "";
+  if (!/^\d+$/.test(id)) throw new Error(`annonce "${a.slug}": leboncoin_id "${id}" is not a Leboncoin ad id (digits only)`);
+  const other = a.leboncoin_url ? idInAdUrl(a.leboncoin_url) : null;
+  if (other && other !== id) {
+    throw new Error(`annonce "${a.slug}": leboncoin_id (${id}) and leboncoin_url (${other}) name two different ads. Fix annonce.md first: nothing was done.`);
+  }
+  return { id, title: a.title };
+}
+async function clickHere(cdp, target, button, watch) {
+  const direct = await clickOwnControl(cdp, target, button, watch);
+  if (direct.clicked) return direct;
+  const menu = await clickOwnControl(cdp, target, MANAGE.overflowMenu);
+  if (!menu.clicked || !menu.before) return direct;
+  await delay(600);
+  const item = await clickInOpenedMenu(cdp, target, button, menu.before, watch);
+  if (item.clicked) return item;
+  return clickOwnControl(cdp, target, button, watch);
+}
+async function clickManageControl(cdp, target, button, watch = {}) {
+  const onPage = await clickHere(cdp, target, button, watch);
+  if (onPage.clicked) return onPage.before ?? null;
   await navigate(cdp, MANAGE.listingUrl);
   for (const tab of [null, ...MANAGE.listingTabs]) {
     if (tab) {
       if (!await clickButton(cdp, tab)) continue;
       await delay(1500);
     }
-    if (await clickInAdCard(cdp, adId, button)) return true;
-    if (!await clickInAdCard(cdp, adId, MANAGE.overflowMenu)) continue;
-    await delay(600);
-    return clickInOpenMenu(cdp, button);
+    const inList = await clickHere(cdp, target, button, watch);
+    if (inList.clicked) return inList.before ?? null;
   }
-  return false;
+  return null;
 }
-async function clickInOpenMenu(cdp, button) {
-  return cdp.evaluate(
-    `(() => {
-        const n = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-        const visible = (el) => !!(el.offsetParent !== null || (el.getClientRects && el.getClientRects().length));
-        const menus = Array.from(document.querySelectorAll('[role="menu"], [role="listbox"], [role="dialog"]')).filter(visible);
-        const wanted = ${JSON.stringify(button.textCandidates)}.map(n);
-        const never = ${JSON.stringify(MANAGE.neverClick)}.map(n);
-        const forbidden = (e) => [n(e.innerText || e.textContent), n(e.getAttribute('aria-label'))].some((t) => t && never.some((x) => t.includes(x)));
-        for (const m of menus) {
-          const els = Array.from(m.querySelectorAll('button, [role="menuitem"], [role="option"], a')).filter((e) => visible(e) && !forbidden(e));
-          for (const w of wanted) {
-            const el = els.find((e) => n(e.innerText || e.textContent) === w || n(e.getAttribute('aria-label')) === w);
-            if (el) { el.click(); return true; }
-          }
-        }
-        return false;
-      })()`,
-    false
-  ).catch(() => false);
+async function findManageControl(cdp, target, button) {
+  if (await hasOwnControl(cdp, target, button)) return "ad-page";
+  const menuOnPage = await hasOwnControl(cdp, target, MANAGE.overflowMenu);
+  if (menuOnPage) return "ad-page-menu";
+  await navigate(cdp, MANAGE.listingUrl);
+  if (await hasOwnControl(cdp, target, button)) return "my-ads";
+  return await hasOwnControl(cdp, target, MANAGE.overflowMenu) ? "my-ads-menu" : null;
 }
-async function confirmIfAsked(cdp, confirm, waitMs = 1500) {
+function describePlace(place) {
+  const where = place.startsWith("ad-page") ? "the ad's own page" : "the ad's card on \xAB mes annonces \xBB";
+  return place.endsWith("-menu") ? `the \xAB \u2026 \xBB menu of ${where} (not opened: whether it holds the control is not checked)` : where;
+}
+async function confirmIfAsked(cdp, target, confirm, before, waitMs = 1500) {
   await delay(waitMs);
-  const clicked = await clickButton(cdp, confirm);
-  if (clicked) await delay(waitMs);
-  return clicked;
+  const r = await confirmOwnDialog(cdp, target, confirm, before);
+  if (r === "clicked") await delay(waitMs);
+  return r;
 }
-async function proveOutcome(cdp, proof) {
-  if (proof.markers.length && await pageHasText(cdp, proof.markers)) return "confirmation-text";
-  if (proof.flippedTo && await hasButton(cdp, proof.flippedTo)) return "control-flipped";
+async function proveOutcome(cdp, target, proof, before) {
+  const shown = await ownProof(cdp, target, proof, before);
+  if (shown) return shown;
   if (proof.reloadUrl && proof.goneMarkers?.length) {
-    await navigate(cdp, proof.reloadUrl);
-    if (await pageHasText(cdp, proof.goneMarkers)) return "ad-page-gone";
+    if (await navigate(cdp, proof.reloadUrl) && await saysGone(cdp, target, proof.goneMarkers)) return "ad-page-gone";
   }
   return null;
 }
 var init_manage_actions = __esm({
   "src/manage-actions.ts"() {
     "use strict";
+    init_ad_scope();
     init_deposit_form();
     init_selectors();
     init_utils();
@@ -9090,7 +9624,8 @@ async function runDelete(annoncesDir, slug, opts = {}, deps = {}) {
   if (a.status !== "published" || !a.leboncoin_id) {
     throw new Error(`annonce "${slug}" is not published (no leboncoin_id) \u2014 nothing to delete`);
   }
-  if (!opts.yes) {
+  const ad = targetOf(a);
+  if (!opts.yes && !opts.dryRun) {
     const confirm = deps.confirm ?? promptYesNo;
     const yes = await confirm(`Delete "${a.title}" (${a.leboncoin_url ?? a.leboncoin_id}) from Leboncoin? [y/N] `);
     if (!yes) {
@@ -9108,12 +9643,23 @@ async function runDelete(annoncesDir, slug, opts = {}, deps = {}) {
       logger.error("Not logged in to Leboncoin \u2014 run `login`, then retry.");
       return { ok: false, reason: "login-required" };
     }
-    if (!await clickManageControl(cdp, a.leboncoin_id, MANAGE.deleteButton)) {
-      logger.error(`Delete control not found \u2014 open \xAB mes annonces \xBB (${MANAGE.listingUrl}) and delete it manually.`);
+    const notFound = () => {
+      logger.error(`No delete control that is certainly this ad's: open \xAB mes annonces \xBB (${MANAGE.listingUrl}) and delete it manually.`);
       return { ok: false, reason: "control-not-found" };
+    };
+    if (opts.dryRun) {
+      const place = await findManageControl(cdp, ad, MANAGE.deleteButton);
+      if (!place) return notFound();
+      logger.info(`Dry run: would click \xAB Supprimer \xBB on ${describePlace(place)}, for "${a.title}" (${target}). Nothing clicked, nothing written.`);
+      return { ok: false, reason: "dry-run", place };
     }
-    await confirmIfAsked(cdp, MANAGE.confirmButton);
-    const proof = await proveOutcome(cdp, { markers: MANAGE.deletedMarkers, reloadUrl: target, goneMarkers: MANAGE.goneMarkers });
+    const goneBefore = await saysGone(cdp, ad, MANAGE.goneMarkers);
+    const before = await clickManageControl(cdp, ad, MANAGE.deleteButton, { markers: MANAGE.deletedMarkers });
+    if (!before) return notFound();
+    const confirmed = await confirmIfAsked(cdp, ad, MANAGE.confirmButton, before);
+    if (confirmed === "refused") logger.warn("A dialog opened, but nothing ties it to this ad: it was not confirmed.");
+    const reload = goneBefore ? {} : { reloadUrl: target, goneMarkers: MANAGE.goneMarkers };
+    const proof = await proveOutcome(cdp, ad, { markers: MANAGE.deletedMarkers, ...reload }, before);
     if (!proof) {
       const png = path13.join(dir, "delete-unconfirmed.png");
       const previewPng = await captureScreenshot(cdp, png) ? png : void 0;
@@ -9132,6 +9678,7 @@ async function runDelete(annoncesDir, slug, opts = {}, deps = {}) {
 var init_delete = __esm({
   "src/delete.ts"() {
     "use strict";
+    init_ad_scope();
     init_auth();
     init_captcha();
     init_confirm();
@@ -9162,15 +9709,16 @@ async function withAd(annoncesDir, slug, opts, deps, cfg, stage) {
   const a = parseAnnonce(dir);
   if (!a.leboncoin_id) throw new Error(`annonce "${slug}" has no leboncoin_id \u2014 it was never published`);
   if (!cfg.allow.includes(a.status)) throw new Error(`annonce "${slug}" is "${a.status}" \u2014 expected ${cfg.allow.join(" or ")}`);
+  const ad = targetOf(a);
   cfg.validate?.(a);
-  if (cfg.confirm && !opts.yes) {
+  if (cfg.confirm && !opts.yes && !opts.dryRun) {
     const ask = deps.confirm ?? promptYesNo;
     if (!await ask(cfg.confirm(a))) {
       logger.info("Aborted \u2014 nothing changed.");
       return { ok: false, reason: "aborted" };
     }
   }
-  logger.warn(TOS_REMINDER);
+  if (!opts.dryRun) logger.warn(TOS_REMINDER);
   const connect = deps.connect ?? defaultConnect6;
   const cdp = await connect(a.leboncoin_url || MANAGE.adUrl(a.leboncoin_id));
   try {
@@ -9180,18 +9728,32 @@ async function withAd(annoncesDir, slug, opts, deps, cfg, stage) {
       logger.error("Not logged in to Leboncoin \u2014 run `login`, then retry.");
       return { ok: false, reason: "login-required" };
     }
-    return await stage(cdp, a, dir);
+    if (opts.dryRun) {
+      const place = await findManageControl(cdp, ad, cfg.button);
+      if (!place) {
+        logger.error(`No \xAB ${cfg.button.textCandidates[0]} \xBB control that is certainly this ad's: do it manually in \xAB mes annonces \xBB (${MANAGE.listingUrl}).`);
+        return { ok: false, reason: "action-failed" };
+      }
+      logger.info(
+        `Dry run: would click \xAB ${cfg.button.textCandidates[0]} \xBB on ${describePlace(place)}, for "${a.title}" (${ad.id}). Nothing clicked, nothing written.`
+      );
+      return { ok: false, reason: "dry-run", place };
+    }
+    return await stage(cdp, a, dir, ad);
   } finally {
     cdp.disconnect();
   }
 }
-async function lifecycle(cdp, a, dir, label, button, proof, apply) {
-  if (!await clickManageControl(cdp, a.leboncoin_id, button)) {
-    logger.error(`${label} control not found \u2014 do it manually in \xAB mes annonces \xBB (${MANAGE.listingUrl}).`);
+async function lifecycle(cdp, a, dir, ad, label, button, proof, apply) {
+  const before = await clickManageControl(cdp, ad, button, proof);
+  if (!before) {
+    logger.error(`${label}: no control that is certainly this ad's \u2014 do it manually in \xAB mes annonces \xBB (${MANAGE.listingUrl}).`);
     return { ok: false, reason: "action-failed" };
   }
-  await confirmIfAsked(cdp, MANAGE.manageConfirmButton);
-  const how = await proveOutcome(cdp, proof);
+  if (await confirmIfAsked(cdp, ad, MANAGE.manageConfirmButton, before) === "refused") {
+    logger.warn(`${label}: a dialog opened, but nothing ties it to this ad: it was not confirmed.`);
+  }
+  const how = await proveOutcome(cdp, ad, { ...proof, control: button }, before);
   if (!how) {
     const png = path14.join(dir, "manage-unconfirmed.png");
     const previewPng = await captureScreenshot(cdp, png) ? png : void 0;
@@ -9209,23 +9771,34 @@ async function runMarkSold(annoncesDir, slug, opts = {}, deps = {}) {
     slug,
     opts,
     deps,
-    { allow: ["published", "paused"], confirm: (a) => `Mark "${a.title}" as sold on Leboncoin? [y/N] ` },
-    (cdp, a, dir) => lifecycle(cdp, a, dir, "Mark-sold", MANAGE.markSoldButton, { markers: MANAGE.soldMarkers }, (x) => {
+    { allow: ["published", "paused"], button: MANAGE.markSoldButton, confirm: (a) => `Mark "${a.title}" as sold on Leboncoin? [y/N] ` },
+    (cdp, a, dir, ad) => lifecycle(cdp, a, dir, ad, "Mark-sold", MANAGE.markSoldButton, { markers: MANAGE.soldMarkers }, (x) => {
       x.status = "sold";
       x.sold_at = (/* @__PURE__ */ new Date()).toISOString();
     })
   );
 }
 async function runRenew(annoncesDir, slug, opts = {}, deps = {}) {
-  return withAd(annoncesDir, slug, opts, deps, { allow: ["published"], confirm: (a) => `Renew / bump "${a.title}" on Leboncoin? [y/N] ` }, async (cdp, a) => {
-    if (!await clickManageControl(cdp, a.leboncoin_id, MANAGE.renewButton)) {
-      logger.warn("Renew control not found \u2014 bump it manually in \xAB mes annonces \xBB.");
-      return { ok: false, reason: "action-failed" };
+  return withAd(
+    annoncesDir,
+    slug,
+    opts,
+    deps,
+    { allow: ["published"], button: MANAGE.renewButton, confirm: (a) => `Renew / bump "${a.title}" on Leboncoin? [y/N] ` },
+    async (cdp, _a, _dir, ad) => {
+      const before = await clickManageControl(cdp, ad, MANAGE.renewButton);
+      if (!before) {
+        logger.warn("No renew control that is certainly this ad's \u2014 bump it manually in \xAB mes annonces \xBB.");
+        return { ok: false, reason: "action-failed" };
+      }
+      if (await confirmIfAsked(cdp, ad, MANAGE.manageConfirmButton, before) === "refused") {
+        logger.warn("Renew: a dialog opened, but nothing ties it to this ad: it was not confirmed. Finish or cancel it in the browser.");
+        return { ok: false, reason: "unconfirmed" };
+      }
+      logger.success(`Requested a bump for "${slug}" (status unchanged \u2014 a bump may lead to a paid option page: finish or cancel it in the browser).`);
+      return { ok: true };
     }
-    await confirmIfAsked(cdp, MANAGE.manageConfirmButton);
-    logger.success(`Requested a bump for "${slug}" (status unchanged \u2014 a bump may lead to a paid option page: finish or cancel it in the browser).`);
-    return { ok: true };
-  });
+  );
 }
 async function runDeactivate(annoncesDir, slug, opts = {}, deps = {}) {
   return withAd(
@@ -9233,8 +9806,8 @@ async function runDeactivate(annoncesDir, slug, opts = {}, deps = {}) {
     slug,
     opts,
     deps,
-    { allow: ["published"], confirm: (a) => `Deactivate (pause) "${a.title}"? [y/N] ` },
-    (cdp, a, dir) => lifecycle(cdp, a, dir, "Deactivate", MANAGE.deactivateButton, { markers: MANAGE.pausedMarkers, flippedTo: MANAGE.reactivateButton }, (x) => {
+    { allow: ["published"], button: MANAGE.deactivateButton, confirm: (a) => `Deactivate (pause) "${a.title}"? [y/N] ` },
+    (cdp, a, dir, ad) => lifecycle(cdp, a, dir, ad, "Deactivate", MANAGE.deactivateButton, { markers: MANAGE.pausedMarkers, flippedTo: MANAGE.reactivateButton }, (x) => {
       x.status = "paused";
       x.paused_at = (/* @__PURE__ */ new Date()).toISOString();
     })
@@ -9246,44 +9819,69 @@ async function runReactivate(annoncesDir, slug, opts = {}, deps = {}) {
     slug,
     opts,
     deps,
-    { allow: ["paused"], confirm: (a) => `Reactivate "${a.title}"? [y/N] ` },
-    (cdp, a, dir) => lifecycle(cdp, a, dir, "Reactivate", MANAGE.reactivateButton, { markers: MANAGE.reactivatedMarkers, flippedTo: MANAGE.deactivateButton }, (x) => {
+    { allow: ["paused"], button: MANAGE.reactivateButton, confirm: (a) => `Reactivate "${a.title}"? [y/N] ` },
+    (cdp, a, dir, ad) => lifecycle(cdp, a, dir, ad, "Reactivate", MANAGE.reactivateButton, { markers: MANAGE.reactivatedMarkers, flippedTo: MANAGE.deactivateButton }, (x) => {
       x.status = "published";
       x.paused_at = void 0;
     })
   );
 }
 async function runEdit(annoncesDir, slug, opts = {}, deps = {}) {
-  return withAd(annoncesDir, slug, opts, deps, { allow: ["published", "paused"], validate: requireFinishedDescription }, async (cdp, a, dir) => {
-    if (!await clickButtonOrMenu(cdp, MANAGE.editButton, MANAGE.overflowMenu)) {
-      logger.error("Edit control not found \u2014 open the ad and click \xAB Modifier \xBB manually.");
-      return { ok: false, reason: "action-failed" };
-    }
-    await delay(2e3);
-    const report = await fillForm(cdp, a, [], void 0, { edit: true, finalButtons: [MANAGE.saveButton, DEPOSIT.publishButton] });
-    let previewPng;
-    if (opts.screenshot !== false) {
-      const png = path14.join(dir, "edit-preview.png");
-      if (await captureScreenshot(cdp, png)) previewPng = png;
-    }
-    if (report.missing.length) logger.warn(`Check before saving: ${report.missing.join(", ")}`);
-    for (const w of report.warnings ?? []) logger.warn(w);
-    if (opts.yes) {
-      if (report.wizard?.stop !== "final") {
-        logger.error(`The edit form did not reach its last step (${report.wizard?.stop}) \u2014 review it and save yourself.`);
-        return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+  return withAd(
+    annoncesDir,
+    slug,
+    opts,
+    deps,
+    { allow: ["published", "paused"], button: MANAGE.editButton, validate: requireFinishedDescription },
+    async (cdp, a, dir, ad) => {
+      if (!await clickManageControl(cdp, ad, MANAGE.editButton)) {
+        logger.error("No edit control that is certainly this ad's \u2014 open the ad and click \xAB Modifier \xBB manually.");
+        return { ok: false, reason: "action-failed" };
       }
-      const save = await hasButton(cdp, MANAGE.saveButton) ? MANAGE.saveButton : DEPOSIT.nextButton;
-      if (!await clickButton(cdp, save)) {
-        logger.error("Save control not found \u2014 review the prefilled form and click \xAB Enregistrer \xBB yourself.");
-        return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+      await delay(2e3);
+      if (!await pageMayBeTarget(cdp, ad)) {
+        logger.error("The page that opened is another ad's \u2014 nothing was filled. Open the ad and click \xAB Modifier \xBB manually.");
+        return { ok: false, reason: "action-failed" };
       }
-      logger.success(`Submitted edits for "${slug}".`);
-    } else {
-      logger.warn("Edit form prefilled. Review it and click \xAB Enregistrer \xBB / \xAB Mettre \xE0 jour \xBB yourself.");
+      const report = await fillForm(cdp, a, [], void 0, { edit: true, finalButtons: [MANAGE.saveButton, DEPOSIT.publishButton] });
+      let previewPng;
+      if (opts.screenshot !== false) {
+        const png = path14.join(dir, "edit-preview.png");
+        if (await captureScreenshot(cdp, png)) previewPng = png;
+      }
+      if (report.missing.length) logger.warn(`Check before saving: ${report.missing.join(", ")}`);
+      for (const w of report.warnings ?? []) logger.warn(w);
+      if (opts.yes) {
+        if (report.wizard?.stop !== "final") {
+          logger.error(`The edit form did not reach its last step (${report.wizard?.stop}) \u2014 review it and save yourself.`);
+          return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+        }
+        if (!await pageMayBeTarget(cdp, ad)) {
+          logger.error("The browser moved to another ad's page \u2014 nothing was saved.");
+          return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+        }
+        if (!report.fields.some((f) => f.field === "price" && f.filled)) {
+          logger.error(`The price (${a.price} \u20AC) is not confirmed on the form \u2014 nothing was saved.`);
+          return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+        }
+        const save = await hasButton(cdp, MANAGE.saveButton) ? MANAGE.saveButton : DEPOSIT.nextButton;
+        if (!await clickButton(cdp, save)) {
+          logger.error("Save control not found \u2014 review the prefilled form and click \xAB Enregistrer \xBB yourself.");
+          return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+        }
+        await delay(1500);
+        const err = await readFormError(cdp);
+        if (err) {
+          logger.error(`Leboncoin rejected the changes: ${err}`);
+          return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+        }
+        logger.success(`Submitted edits for "${slug}" (no proof is read back: check the ad page).`);
+      } else {
+        logger.warn("Edit form prefilled. Review it and click \xAB Enregistrer \xBB / \xAB Mettre \xE0 jour \xBB yourself.");
+      }
+      return { ok: true, previewPng, missing: report.missing };
     }
-    return { ok: true, previewPng, missing: report.missing };
-  });
+  );
 }
 var TOS_REMINDER;
 var init_manage = __esm({
@@ -9291,12 +9889,14 @@ var init_manage = __esm({
     "use strict";
     init_auth();
     init_captcha();
+    init_ad_scope();
     init_deposit_form();
     init_confirm();
     init_logger();
     init_manage_actions();
     init_markdown();
     init_publish();
+    init_readiness();
     init_screenshot();
     init_selectors();
     init_utils();
@@ -9347,6 +9947,9 @@ function runList(annoncesDir, filterStatus) {
 }
 
 // src/cli.ts
+init_markdown();
+init_price();
+init_shell();
 init_validate();
 
 // src/types.ts
@@ -9370,13 +9973,13 @@ Usage:
   leboncoin validate <slug>
   leboncoin inspect <slug>
   leboncoin publish <slug> [--diagnostic] [--strict] [--shots] [--no-screenshot] [--yes] [--dry-run] [--timeout-submit <ms>]
-  leboncoin delete <slug> [--yes]
-  leboncoin edit <slug> [--no-screenshot] [--yes]
-  leboncoin renew|mark-sold|deactivate|reactivate <slug> [--yes]
+  leboncoin delete <slug> [--yes] [--dry-run]
+  leboncoin edit <slug> [--no-screenshot] [--yes] [--dry-run]
+  leboncoin renew|mark-sold|deactivate|reactivate <slug> [--yes] [--dry-run]
   leboncoin list [--status draft|published|deleted|sold|paused]
   leboncoin cu-sheet <slug> [--action publish|edit|delete|renew|mark-sold|deactivate|reactivate] [--json]
   leboncoin open [<slug>] [--real] [--action <a>] [--url <u>] [--deposit] [--json]
-  leboncoin record <slug> --url <ad url> [--status published|sold|paused|deleted|renewed]
+  leboncoin record <slug> --url '<ad url>' [--status published|sold|paused|deleted|renewed]
   leboncoin scrape --query "<query|url>" [scraper options]
 
 Commands:
@@ -9413,7 +10016,8 @@ Commands:
                 --strict = refuse to submit while fields are missing. --yes = auto-submit, and
                 only from the recognised final step. --shots = one screenshot per step + element
                 crops + post-submit into shots/. Writes form-map.json (every step) and
-                push-readiness.json.
+                push-readiness.json. Stops when the form holds \xAB Non soumis au DPE \xBB and
+                annonce.md does not: that exemption is the owner's to choose.
   delete        Remove a published ad (confirms unless --yes). Marked deleted locally only when
                 Leboncoin proves it (message, or the ad page is gone) \u2014 else "unconfirmed".
   edit          Re-open the published ad's modify form, re-fill it from annonce.md, screenshot;
@@ -9423,7 +10027,10 @@ Commands:
   deactivate    Pause a published ad without deleting it (status \u2192 paused).
   reactivate    Put a paused ad back online (status \u2192 published).
                 Controls are looked up on the ad page, in its \xAB \u2026 \xBB menu, then in its card on
-                \xAB mes annonces \xBB; the local status changes only with proof from the site.
+                \xAB mes annonces \xBB; the local status changes only with proof from the site. Clicks
+                and proofs are tied to the ad's id: when in doubt, nothing is clicked.
+                --dry-run (publish and every action above): say what would be done. No click,
+                nothing typed, uploaded or written.
   list/status   Show local annonces and their published state.
   cu-sheet      Computer-use sheet: annonces/<slug>/computer-use.md (--json prints it). Default
                 --action publish: the deposit URL, every value in form order, absolute photo
@@ -9441,7 +10048,10 @@ Commands:
   record        Write back an action done by computer use: leboncoin_url/_id (parsed from the ad
                 URL), status (default published; renewed = stays published + renewed_at) and its
                 timestamp. Removes handoff.json.
-  scrape        The original read-only scraper (search results + ad details).
+  scrape        The original read-only scraper (search results + ad details). Exit 2 when a page
+                or an ad could not be read (listed in failed_<name>.json).
+
+A flag the command does not support, or an extra argument, is refused before anything starts.
 
 Common options:
   --annonces-dir <dir>   Root of the local store            (default: ./annonces)
@@ -9466,77 +10076,59 @@ Publish/delete safety:
   not-published) it writes annonces/<slug>/handoff.json and leaves the window open:
   finish there by computer use (leboncoin cu-sheet <slug>), then leboncoin record.
 `;
-var COMMANDS = /* @__PURE__ */ new Set([
-  "new",
-  "comparables",
-  "validate",
-  "publish",
-  "delete",
-  "list",
-  "status",
-  "scrape",
-  "login",
-  "auth",
-  "inspect",
-  "edit",
-  "renew",
-  "mark-sold",
-  "deactivate",
-  "reactivate",
-  "doctor",
-  "cu-sheet",
-  "open",
-  "record"
-]);
-var VALUE_FLAGS = /* @__PURE__ */ new Set([
-  "query",
-  "output",
-  "config",
-  "browser",
-  "chrome-path",
-  "port",
-  "timeout",
-  "annonces-dir",
-  "max-pages",
-  "rate-limit",
-  "retries",
-  "output-dir",
-  "title",
-  "category",
-  "notes",
-  "price",
-  "zipcode",
-  "address",
-  "condition",
-  "attributes",
-  "status",
-  "timeout-submit",
-  "cookies-file",
-  "out",
-  "timeout-login",
-  "url",
-  "action",
-  "import"
-]);
-var BOOL_FLAGS = /* @__PURE__ */ new Set([
-  "json",
-  "with-details",
-  "details-only",
-  "search-only",
-  "save-raw",
-  "reset-profile",
-  "yes",
-  "dry-run",
-  "diagnostic",
-  "strict",
-  "no-screenshot",
-  "shots",
-  "force",
-  "copy-profile",
-  "deposit",
-  "real",
-  "own-browser"
-]);
+var COMMON_VALUES = ["annonces-dir"];
+var COMMON_BOOLS = ["json"];
+var BROWSER_VALUES = ["browser", "chrome-path", "port"];
+var BROWSER_BOOLS = ["reset-profile", "copy-profile"];
+var LIFECYCLE = { args: [1, 1], values: BROWSER_VALUES, bools: [...BROWSER_BOOLS, "yes", "dry-run"] };
+var LOGIN = { args: [0, 0], values: [...BROWSER_VALUES, "cookies-file", "out", "timeout-login"], bools: BROWSER_BOOLS };
+var LIST = { args: [0, 0], values: ["status"] };
+var SPECS = {
+  new: { args: [1, 1], values: ["title", "category", "notes", "price", "zipcode", "address", "condition", "attributes"], bools: ["force"] },
+  comparables: {
+    args: [1, 1],
+    values: [...BROWSER_VALUES, "query", "max-pages", "timeout", "import"],
+    bools: [...BROWSER_BOOLS, "with-details", "own-browser"]
+  },
+  validate: { args: [1, 1] },
+  inspect: { args: [1, 1], values: BROWSER_VALUES, bools: BROWSER_BOOLS },
+  publish: {
+    args: [1, 1],
+    values: [...BROWSER_VALUES, "timeout-submit"],
+    bools: [...BROWSER_BOOLS, "yes", "dry-run", "diagnostic", "strict", "no-screenshot", "shots"]
+  },
+  delete: LIFECYCLE,
+  edit: { ...LIFECYCLE, bools: [...LIFECYCLE.bools ?? [], "no-screenshot"] },
+  renew: LIFECYCLE,
+  "mark-sold": LIFECYCLE,
+  deactivate: LIFECYCLE,
+  reactivate: LIFECYCLE,
+  list: LIST,
+  status: LIST,
+  "cu-sheet": { args: [1, 1], values: ["action"] },
+  open: { args: [0, 1], values: [...BROWSER_VALUES, "url", "action"], bools: [...BROWSER_BOOLS, "deposit", "real"] },
+  record: { args: [1, 1], values: ["url", "status"] },
+  doctor: { args: [0, 1], values: [...BROWSER_VALUES, "query", "out"], bools: BROWSER_BOOLS },
+  login: LOGIN,
+  auth: LOGIN,
+  scrape: {
+    args: [0, 0],
+    values: [...BROWSER_VALUES, "query", "output", "config", "timeout", "max-pages", "rate-limit", "retries", "output-dir"],
+    bools: [...BROWSER_BOOLS, "with-details", "details-only", "search-only", "save-raw"]
+  }
+};
+var COMMANDS = new Set(Object.keys(SPECS));
+var VALUE_FLAGS = /* @__PURE__ */ new Set([...COMMON_VALUES, ...Object.values(SPECS).flatMap((c) => c.values ?? [])]);
+var BOOL_FLAGS = /* @__PURE__ */ new Set([...COMMON_BOOLS, ...Object.values(SPECS).flatMap((c) => c.bools ?? [])]);
+var CONFLICTS = [
+  ["comparables", "own-browser", ["import", "max-pages", "with-details", "timeout", ...BROWSER_VALUES, ...BROWSER_BOOLS]],
+  ["comparables", "import", ["query", "max-pages", "with-details", "timeout", ...BROWSER_VALUES, ...BROWSER_BOOLS]],
+  ["open", "real", ["port", ...BROWSER_BOOLS]],
+  ["scrape", "config", ["query", "output"]],
+  ["scrape", "search-only", ["with-details", "details-only"]],
+  ...["publish", "delete", "edit", "renew", "mark-sold", "deactivate", "reactivate"].map((c) => [c, "dry-run", BROWSER_BOOLS])
+];
+var INTEGERS = { port: 1, timeout: 1, "timeout-login": 0, "timeout-submit": 0, "max-pages": 1, "rate-limit": 0, retries: 0 };
 var SHORT = {
   q: "query",
   o: "output",
@@ -9588,6 +10180,11 @@ function parseArgs(argv) {
       positional.push(arg);
       continue;
     }
+    const spec = SPECS[command];
+    if (BOOL_FLAGS.has(key) || VALUE_FLAGS.has(key)) {
+      const known = [...COMMON_VALUES, ...COMMON_BOOLS, ...spec.values ?? [], ...spec.bools ?? []];
+      if (!known.includes(key)) fail(`--${key} is not supported by \`${command}\`: nothing was done (run --help for the supported options)`);
+    }
     if (BOOL_FLAGS.has(key)) {
       if (inlineVal !== void 0) fail(`--${key} is a boolean flag and does not take a value`);
       bools.add(key);
@@ -9603,7 +10200,19 @@ function parseArgs(argv) {
       value = next;
       i++;
     }
+    if (value === "" && command !== "new") fail(`empty value for --${key}`);
+    const min = INTEGERS[key];
+    if (min !== void 0 && !(/^\d+$/.test(value) && Number(value) >= min)) fail(`--${key} must be a whole number, ${min} or more (got "${value}")`);
     values[key] = value;
+  }
+  const [required, accepted] = SPECS[command].args;
+  if (positional.length < required) fail(`missing <slug> (e.g. leboncoin ${command} macbook-air-m1)`);
+  if (positional.length > accepted) fail(`unexpected argument "${positional[accepted]}" for \`${command}\`: nothing was done`);
+  const given = (flag) => flag in values || bools.has(flag);
+  for (const [cmd, flag, others] of CONFLICTS) {
+    if (cmd !== command || !given(flag)) continue;
+    const clash = others.find(given);
+    if (clash) fail(`--${flag} and --${clash} cannot be used together`);
   }
   return { command, positional, values, bools };
 }
@@ -9611,26 +10220,27 @@ function annoncesDirOf(p) {
   return resolve(p.values["annonces-dir"] ?? "./annonces");
 }
 function intOf(raw) {
+  return raw === void 0 ? void 0 : Number(raw);
+}
+function priceOf3(raw) {
   if (raw === void 0) return void 0;
-  const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) ? n : void 0;
+  const price = parsePrice(raw);
+  if (price === null) fail(`--price "${raw}" is not an amount in euros (e.g. 650, "259 000", "1.250,50")`);
+  return price;
 }
 function parseAttributes(raw) {
   if (!raw) return void 0;
   const out = {};
   for (const pair of raw.split(",")) {
     const eq = pair.indexOf("=");
-    if (eq === -1) continue;
     const k = pair.slice(0, eq).trim();
-    const v = pair.slice(eq + 1).trim();
-    if (k) out[k] = v;
+    if (eq === -1 || !k) fail(`--attributes "${pair.trim()}" is not a k=v pair (a value holding a comma goes in annonce.md)`);
+    out[k] = pair.slice(eq + 1).trim();
   }
   return Object.keys(out).length ? out : void 0;
 }
 function requireSlug(p) {
-  const slug = p.positional[0];
-  if (!slug) fail(`missing <slug> (e.g. leboncoin ${p.command} macbook-air-m1)`);
-  return slug;
+  return p.positional[0];
 }
 var BROWSER_COMMANDS = /* @__PURE__ */ new Set(["login", "auth", "inspect", "publish", "delete", "edit", "renew", "mark-sold", "deactivate", "reactivate", "doctor", "open"]);
 async function prepareSite(p) {
@@ -9664,7 +10274,7 @@ async function main(argv = process.argv.slice(2)) {
         title: p.values.title,
         category: p.values.category,
         notes: p.values.notes,
-        price: intOf(p.values.price),
+        price: priceOf3(p.values.price),
         zipcode: p.values.zipcode,
         address: p.values.address,
         condition: p.values.condition,
@@ -9675,13 +10285,15 @@ async function main(argv = process.argv.slice(2)) {
       else {
         process.stderr.write(`leboncoin: created ${r.markdown}
 `);
-        process.stderr.write(`  add photos to ${r.dir}/photos/, write the description, then: leboncoin validate ${slug}
+        process.stderr.write(`  add photos to ${r.dir}/photos/, write the description, then: ${shellCommand("leboncoin", "validate", slug)}
 `);
       }
       return;
     }
     case "list":
     case "status": {
+      if (p.values.status && !STATUSES.includes(p.values.status))
+        fail(`--status must be one of ${STATUSES.join(", ")} (got "${p.values.status}")`);
       const rows = runList(annoncesDirOf(p), p.values.status);
       if (json) {
         process.stdout.write(JSON.stringify(rows, null, 2) + "\n");
@@ -9705,7 +10317,7 @@ async function main(argv = process.argv.slice(2)) {
     }
     case "scrape": {
       const { runScrape: runScrape2 } = await Promise.resolve().then(() => (init_scrape(), scrape_exports));
-      await runScrape2({
+      const r = await runScrape2({
         query: p.values.query,
         output: p.values.output,
         configFile: p.values.config,
@@ -9724,13 +10336,14 @@ async function main(argv = process.argv.slice(2)) {
         outputDir: p.values["output-dir"],
         saveRaw: p.bools.has("save-raw")
       });
+      if (json) process.stdout.write(JSON.stringify(r, null, 2) + "\n");
+      if (!r.complete) process.exit(2);
       return;
     }
     case "comparables": {
       const slug = requireSlug(p);
       const importFile = p.values.import;
       if (importFile !== void 0 || p.bools.has("own-browser")) {
-        if (importFile !== void 0 && p.bools.has("own-browser")) fail("--own-browser and --import are two separate steps: run one at a time");
         const own = await Promise.resolve().then(() => (init_comparables_own(), comparables_own_exports));
         try {
           if (importFile !== void 0) {
@@ -9754,11 +10367,13 @@ async function main(argv = process.argv.slice(2)) {
         withDetails: p.bools.has("with-details"),
         browser: p.values.browser,
         chromePath: p.values["chrome-path"],
+        resetProfile: p.bools.has("reset-profile"),
         copyProfile: p.bools.has("copy-profile"),
         debuggingPort: intOf(p.values.port),
         pageTimeout: intOf(p.values.timeout)
       });
       if (json) process.stdout.write(JSON.stringify(r, null, 2) + "\n");
+      if (!r.complete) process.exit(2);
       return;
     }
     case "cu-sheet": {
@@ -9774,7 +10389,7 @@ async function main(argv = process.argv.slice(2)) {
       if (r.error) fail(r.error);
       if (!r.ok) {
         process.stdout.write(formatValidationReport(r.validation) + "\n");
-        fail(`refusing to build a computer-use sheet for an invalid annonce \u2014 fix it, then: leboncoin validate ${slug}`);
+        fail(`refusing to build a computer-use sheet for an invalid annonce \u2014 fix it, then: ${shellCommand("leboncoin", "validate", slug)}`);
       }
       if (json) process.stdout.write(JSON.stringify(r.sheet, null, 2) + "\n");
       else {
@@ -9784,7 +10399,8 @@ async function main(argv = process.argv.slice(2)) {
         if (sheet?.action === "publish" && sheet.handoff)
           process.stderr.write(`  resume from the CDP handoff (${sheet.handoff.reason}) \u2014 see the top of the sheet
 `);
-        if (sheet) process.stderr.write(`  next: leboncoin open ${slug} --real${action === "publish" ? "" : ` --action ${action}`}
+        if (sheet)
+          process.stderr.write(`  next: ${shellCommand("leboncoin", "open", slug, "--real", ...action === "publish" ? [] : ["--action", action])}
 `);
       }
       return;
@@ -9831,7 +10447,8 @@ async function main(argv = process.argv.slice(2)) {
     }
     case "record": {
       const slug = requireSlug(p);
-      if (!p.values.url) fail(`missing --url <ad url> (e.g. leboncoin record ${slug} --url https://www.leboncoin.fr/ad/informatique/1234567890)`);
+      if (!p.values.url)
+        fail(`missing --url <ad url> (e.g. ${shellCommand("leboncoin", "record", slug, "--url", "https://www.leboncoin.fr/ad/informatique/1234567890")})`);
       const { runRecord: runRecord2 } = await Promise.resolve().then(() => (init_computer_use(), computer_use_exports));
       let r;
       try {
@@ -9867,7 +10484,7 @@ async function main(argv = process.argv.slice(2)) {
       });
       if (json) process.stdout.write(JSON.stringify(r, null, 2) + "\n");
       else {
-        if (r.handoff) process.stderr.write(`leboncoin: handoff \u2192 computer use: ${r.handoff} (leboncoin cu-sheet ${slug})
+        if (r.handoff) process.stderr.write(`leboncoin: handoff \u2192 computer use: ${r.handoff} (${shellCommand("leboncoin", "cu-sheet", slug)})
 `);
         if (r.missing && r.missing.length) process.stderr.write(`leboncoin: ask the user about \u2192 ${r.missing.join(", ")}
 `);
@@ -9901,9 +10518,9 @@ async function main(argv = process.argv.slice(2)) {
     case "delete": {
       const slug = requireSlug(p);
       const { runDelete: runDelete2 } = await Promise.resolve().then(() => (init_delete(), delete_exports));
-      const r = await runDelete2(annoncesDirOf(p), slug, { yes: p.bools.has("yes") });
+      const r = await runDelete2(annoncesDirOf(p), slug, { yes: p.bools.has("yes"), dryRun: p.bools.has("dry-run") });
       if (json) process.stdout.write(JSON.stringify(r, null, 2) + "\n");
-      if (!r.ok) process.exit(2);
+      if (!r.ok && r.reason !== "dry-run") process.exit(2);
       return;
     }
     case "edit":
@@ -9922,10 +10539,11 @@ async function main(argv = process.argv.slice(2)) {
       };
       const r = await actions[p.command](annoncesDirOf(p), slug, {
         yes: p.bools.has("yes"),
+        dryRun: p.bools.has("dry-run"),
         screenshot: !p.bools.has("no-screenshot")
       });
       if (json) process.stdout.write(JSON.stringify(r, null, 2) + "\n");
-      if (!r.ok) process.exit(2);
+      if (!r.ok && r.reason !== "dry-run") process.exit(2);
       return;
     }
   }

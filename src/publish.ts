@@ -22,16 +22,17 @@ import { ensureLoggedIn } from "./auth";
 import type { CDPClient } from "./cdp";
 import { isOnCaptcha, waitForCaptchaResolution } from "./captcha";
 import { adIdFromUrl, settleHandoff } from "./computer-use";
-import { clickButton, currentUrl, firstAdLink, hasButton, pageHasText } from "./deposit-form";
+import { adLinks, clickButton, currentUrl, hasButton, pageHasText, pageHeadings } from "./deposit-form";
 import { type StepFill, type WizardOptions, type WizardStop, isOnFinalStep, runWizard } from "./deposit-wizard";
-import { estateAttributes, DPE_WARNING, realEstateKind, estateStep, ESTATE_FOOTER } from "./real-estate";
-import { logicalValue, normalizeText } from "./field-match";
+import { estateAttributes, DPE_WARNING, realEstateKind, estateStep, ESTATE_FOOTER, exemptionError, unchosenExemption } from "./real-estate";
+import { logicalValue, matchFields, normalizeText } from "./field-match";
 import { type FormMap, writeFormMap, introspectForm } from "./form-introspect";
 import { logger } from "./logger";
 import { parseAnnonce, resolvePhotoPaths, writeAnnonce } from "./markdown";
 import { type PushReadiness, buildReadiness, readFormError, writeReadiness } from "./readiness";
 import { ShotLog, type ShotRef, captureElement, captureScreenshot, savePageHtml } from "./screenshot";
 import { DEPOSIT, ELEMENT_TARGETS, LOGICAL_FIELDS, type LogicalFieldName } from "./selectors";
+import { shellCommand } from "./shell";
 import type { Annonce } from "./types";
 import { delay } from "./utils";
 import { requireFinishedDescription } from "./validate";
@@ -39,7 +40,7 @@ import { requireFinishedDescription } from "./validate";
 export interface PublishOptions {
   /** Fill AND click publish without the manual review pause. */
   yes?: boolean;
-  /** Fill the form but submit nothing (debug the field mapping). */
+  /** Check the annonce, the photos and the session, say what would be filled: no click, nothing typed or uploaded, no file written. */
   dryRun?: boolean;
   /** Fill + screenshot + save HTML + print the field report; submit nothing. */
   diagnostic?: boolean;
@@ -233,8 +234,39 @@ function logFillReport(r: FillReport): void {
   if (r.missing.length) logger.warn(`Ask the user about: ${r.missing.join(", ")}`);
 }
 
-/** Poll the page until a published-ad URL appears (or timeout). */
-async function waitForPublished(cdp: CDPClient, timeoutMs: number): Promise<{ url: string; id: string } | null> {
+/** Ids of the ads a page links to. */
+async function linkedAdIds(cdp: CDPClient): Promise<Set<string>> {
+  return new Set((await adLinks(cdp)).map((l) => adIdFromUrl(l.url)).filter((id): id is string => !!id));
+}
+
+/**
+ * The ad this deposit created, when the page proves it: its own page (our title, or
+ * « votre annonce est en ligne »), or the confirmation page. There, only a link that
+ * carries our title gives the id: the page also shows other people's ads. `{}` =
+ * published, address unknown. Null = no proof (another ad's page is not one).
+ */
+async function publishedAd(cdp: CDPClient, title: string, seen: Set<string>): Promise<{ url?: string; id?: string } | null> {
+  const own = normalizeText(title);
+  const names = (text: string) => !!own && ` ${normalizeText(text)} `.includes(` ${own} `);
+  const href = await currentUrl(cdp);
+  const id = adIdFromUrl(href);
+  if (id) {
+    if (seen.has(id)) return null;
+    const ours = (await pageHeadings(cdp)).some(names) || (await pageHasText(cdp, DEPOSIT.publishedMarkers));
+    return ours ? { url: href, id } : null;
+  }
+  if (!DEPOSIT.confirmedUrlPattern.some((re) => re.test(href))) return null;
+  const linkedToUs = new Map<string, string>();
+  for (const l of await adLinks(cdp)) {
+    const linked = adIdFromUrl(l.url);
+    if (linked && !seen.has(linked) && names(l.text)) linkedToUs.set(linked, l.url);
+  }
+  const [only] = linkedToUs;
+  return linkedToUs.size === 1 && only ? { id: only[0], url: only[1] } : {};
+}
+
+/** Poll the page until OUR published ad shows (or timeout). `seen`: ads linked before the submission, so not ours. */
+async function waitForPublished(cdp: CDPClient, timeoutMs: number, title: string, seen: Set<string>): Promise<{ url?: string; id?: string } | null> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     await delay(2_000);
@@ -243,17 +275,8 @@ async function waitForPublished(cdp: CDPClient, timeoutMs: number): Promise<{ ur
       await waitForCaptchaResolution(cdp);
       continue;
     }
-    const href = await currentUrl(cdp);
-    for (const re of DEPOSIT.publishedUrlPattern) {
-      const m = href.match(re);
-      if (m?.[1]) return { url: href, id: m[1] };
-    }
-    for (const re of DEPOSIT.confirmedUrlPattern) {
-      if (re.test(href)) {
-        const adHref = await firstAdLink(cdp);
-        return { url: adHref || href, id: adIdFromUrl(adHref || href) ?? "" };
-      }
-    }
+    const ad = await publishedAd(cdp, title, seen);
+    if (ad) return ad;
   }
   return null;
 }
@@ -279,6 +302,26 @@ export async function runPublish(annoncesDir: string, slug: string, opts: Publis
   }
 }
 
+/**
+ * `--dry-run` on a connected tab: read the first step of the form and say what the
+ * annonce would put in it. The wizard's next steps need a click, so they are not
+ * visited (`--diagnostic` walks them, filling as it goes).
+ */
+async function preview(cdp: CDPClient, a: Annonce, photos: string[]): Promise<PublishResult> {
+  const missing = REPORTED_FIELDS.filter(([logical, , required]) => required && (logical === "category" ? !a.category : logicalValue(a, logical) === null)).map(
+    ([logical, name]) => (logical === "location" ? ADDRESS_MISSING : `${name} (missing in annonce)`),
+  );
+  const map = await introspectForm(cdp);
+  for (const m of matchFields(map, a).matches) {
+    if (m.target.kind === "logical" && m.target.name === "photos") continue;
+    logger.info(`  would fill « ${m.field.label || m.field.key} » with "${m.value.slice(0, 80)}"`);
+  }
+  for (const p of photos) logger.info(`  would upload ${p}`);
+  if (missing.length) logger.warn(`Ask the user about: ${missing.join(", ")}`);
+  logger.info("Dry run — nothing clicked, typed, uploaded or written. Every step of the form: --diagnostic (fills it, submits nothing).");
+  return { ok: false, reason: "dry-run", missing };
+}
+
 /** The publish flow on a connected tab (runPublish adds the handoff bookkeeping). */
 async function drive(cdp: CDPClient, dir: string, a: Annonce, photos: string[], opts: PublishOptions): Promise<PublishResult> {
   // Active pre-flight auth check (not just a URL match) so a dead session is an
@@ -286,15 +329,22 @@ async function drive(cdp: CDPClient, dir: string, a: Annonce, photos: string[], 
   const auth = await ensureLoggedIn(cdp);
   if (!auth.ok) {
     logger.error("Not logged in to Leboncoin — run `login` (or log in once in the opened browser), then retry.");
-    if (opts.screenshot !== false) await captureScreenshot(cdp, path.join(dir, "auth-state.png"));
+    if (opts.screenshot !== false && !opts.dryRun) await captureScreenshot(cdp, path.join(dir, "auth-state.png"));
     return { ok: false, reason: "login-required" };
   }
   if (await isOnCaptcha(cdp)) await waitForCaptchaResolution(cdp);
+  if (opts.dryRun) return preview(cdp, a, photos);
 
   const shotLog = new ShotLog(dir);
   if (opts.shots) await shotLog.shot(cdp, "00-initial");
 
-  const report = await fillForm(cdp, a, photos, opts.shots ? shotLog : undefined);
+  // The files are checked again when they are handed to the page: photos/ may have changed since.
+  const checkPhotos = () => {
+    const allowed = new Set(resolvePhotoPaths(dir, a));
+    const gone = photos.find((p) => !allowed.has(p));
+    if (gone) throw new Error(`annonce "${a.slug}": ${gone} is no longer one of its photos — nothing was uploaded`);
+  };
+  const report = await fillForm(cdp, a, photos, opts.shots ? shotLog : undefined, { checkPhotos });
   if (report.wizard?.stop === "login-required") {
     logger.error("The session was logged out during the deposit — run `login`, then retry.");
     return { ok: false, reason: "login-required", report };
@@ -348,13 +398,8 @@ async function drive(cdp: CDPClient, dir: string, a: Annonce, photos: string[], 
     return { ok: false, reason: "incomplete", report, missing: report.missing };
   }
 
-  if (opts.dryRun) {
-    logFillReport(report);
-    logger.info("Dry run — form filled, nothing submitted.");
-    return { ok: false, reason: "dry-run", report, missing: report.missing };
-  }
-
   const timeoutMs = opts.timeoutSubmitMs ?? DEFAULT_SUBMIT_TIMEOUT_MS;
+  const seen = await linkedAdIds(cdp);
   if (opts.yes) {
     // Only ever submit from the wizard's FINAL step — never from a step whose
     // « Continuer » merely moves on (or from a page we did not recognise).
@@ -365,6 +410,14 @@ async function drive(cdp: CDPClient, dir: string, a: Annonce, photos: string[], 
       return { ok: false, reason: "form-error", error: `wizard stopped before the final step (${report.wizard?.stop})`, report, missing: report.missing };
     }
     // …and the page must STILL be that final step (read fresh, not from the report).
+    const refuse = (error: string): PublishResult => {
+      logger.error(`${error} — not submitting.`);
+      return { ok: false, reason: "form-error", error, report, missing: report.missing };
+    };
+    // An amount the form did not take back whole would go online as another price.
+    if (!report.fields.some((f) => f.field === "price" && f.filled)) return refuse(`the price (${a.price} €) is not confirmed on the form`);
+    const exemption = await unchosenExemption(cdp, a.attributes);
+    if (exemption) return refuse(exemptionError(exemption));
     const estate = !!realEstateKind(a.category);
     const current = await introspectForm(cdp);
     const safeToSubmit = estate
@@ -398,7 +451,7 @@ async function drive(cdp: CDPClient, dir: string, a: Annonce, photos: string[], 
     logger.info(`Waiting up to ${Math.ceil(timeoutMs / 60_000)} min for you to publish (--timeout-submit <ms>)…`);
   }
 
-  const published = await waitForPublished(cdp, timeoutMs);
+  const published = await waitForPublished(cdp, timeoutMs, a.title, seen);
   if (!published) {
     logger.warn(
       cdp.closed
@@ -415,9 +468,13 @@ async function drive(cdp: CDPClient, dir: string, a: Annonce, photos: string[], 
 
   a.status = "published";
   a.leboncoin_url = published.url;
-  if (published.id) a.leboncoin_id = published.id;
+  a.leboncoin_id = published.id;
   a.published_at = new Date().toISOString();
   writeAnnonce(dir, a);
-  logger.success(`Published: ${published.url}`);
-  return { ok: true, leboncoin_id: published.id || undefined, leboncoin_url: published.url, report };
+  if (published.url) logger.success(`Published: ${published.url}`);
+  else {
+    const record = shellCommand("leboncoin", "record", a.slug, "--url", "<ad url>");
+    logger.warn(`Published, but the page does not say which ad is ours. Take its URL from « mes annonces », then: ${record}`);
+  }
+  return { ok: true, leboncoin_id: published.id, leboncoin_url: published.url, report };
 }

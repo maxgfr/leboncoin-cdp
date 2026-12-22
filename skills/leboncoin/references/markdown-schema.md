@@ -19,20 +19,21 @@ annonces/<slug>/
 
 Parsed by a tiny YAML subset (flat scalars + one nested `attributes:` map + a
 `photos:` list) — keep it simple; do not use anchors, multi-line scalars, or nested
-lists beyond what is shown.
+lists beyond what is shown. A line it cannot read, a key set twice or an unknown `status` is an
+error: nothing is skipped or guessed.
 
 | Field | Type | Required to publish | Notes |
 |---|---|---|---|
 | `title` | string | yes (≥5 chars) | The ad title. |
 | `category` | string | yes | The site's own category name, as shown in the deposit form (e.g. `"Ordinateurs"`); real estate requires an exact match. Other categories can fall back to a suggestion reported in the fill report. |
-| `price` | number | yes (> 0) | Euros, integer. For Locations and Colocations this is a single rent amount. Ask about ambiguous charges. |
+| `price` | number | yes (> 0) | Euros, read whole: `650`, `259 000 €` or `1.250,50`; anything else is an error. For Locations and Colocations this is a single rent amount. Ask about ambiguous charges. |
 | `zipcode` | string | yes (`\d{5}`) | French postal code; drives the location autocomplete. |
 | `city` | string | no | Resolved from the zipcode if blank. |
 | `address` | string | no (warning when missing) | Full street address, e.g. `"12 rue de Charenton, 75012 Paris"`: the deposit form's « À quelle adresse se trouve le bien ? » needs the number, the street and the city. **Private**: Leboncoin does not show it on the ad. Ask the user for it; never invent it, never geolocate. |
 | `condition` | string | no | Per category, e.g. `"Très bon état"`. |
 | `shipping` | bool | no | Offer delivery. |
 | `attributes` | map | no | Category-specific fields, e.g. `brand: "Apple"`. Same vocabulary as the scraper's `Ad.attributes`. Unknown keys are skipped (logged) at publish, never fatal. |
-| `photos` | list | no | Explicit order (filenames under `photos/`). Empty list = every image in `photos/`, sorted. |
+| `photos` | list | no | Explicit order: file names under `photos/`, one `- name` per line or `[a.jpg, b.jpg]`. Never a path, nor a link leading outside the listing folder. Empty list = every image in `photos/`, sorted. |
 | `status` | enum | — | `draft` \| `published` \| `deleted` \| `sold` \| `paused`. Must be `draft` to publish. |
 | `leboncoin_id` | string | (set by publish) | Numeric ad id captured from the published URL. |
 | `leboncoin_url` | string | (set by publish) | The live ad URL. |
@@ -48,7 +49,8 @@ The markdown **body** (everything after the closing `---`) is the description. R
 For real estate, use field labels such as `Type de bien`, `Classe énergie` and `GES` under
 `attributes`. For sales, include `Taxe foncière` and `Charges annuelles de copropriété`
 when known. A pending DPE leaves both grades blank. Only an explicit exemption permits
-`Non soumis au DPE`.
+`Non soumis au DPE`: it is the owner's legal statement, so `publish` and `edit` stop when the form
+holds it and `annonce.md` does not.
 
 ## Status state machine
 
@@ -67,7 +69,7 @@ draft  --publish-->  published  --delete-->     deleted
 - `edit` re-opens the modify form for a `published`/`paused` ad and re-fills it (status unchanged).
 - `renew` bumps a `published` ad (no status change). `mark-sold` → `sold` (+`sold_at`),
   `deactivate` → `paused` (+`paused_at`), `reactivate` → `published`. All require a `leboncoin_id`.
-- Done by computer use instead, the same transitions are written by `record <slug> --url <ad url>
+- Done by computer use instead, the same transitions are written by `record <slug> --url '<ad url>'
   --status published|sold|paused|deleted|renewed` (`renewed` keeps `published` and stamps
   `renewed_at`; `published` after `paused` clears `paused_at`).
 

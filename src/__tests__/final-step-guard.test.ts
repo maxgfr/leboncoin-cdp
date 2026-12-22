@@ -232,7 +232,6 @@ describe("no mode ever clicks the final « Continuer » (only --yes, from the fi
   for (const [mode, opts] of [
     ["--diagnostic", { diagnostic: true }],
     ["--diagnostic --shots", { diagnostic: true, shots: true }],
-    ["--dry-run", { dryRun: true }],
     ["semi-auto (default)", { timeoutSubmitMs: 10 }],
     ["--strict", { strict: true, timeoutSubmitMs: 10 }],
   ] as const) {
@@ -245,6 +244,14 @@ describe("no mode ever clicks the final « Continuer » (only --yes, from the fi
       expect(state.submitted).toBe(false);
     });
   }
+
+  it("publish --dry-run: clicks nothing at all, submits nothing", async () => {
+    const { cdp, state } = liveWizard();
+    const res = await runPublish(setup(), "ad", { dryRun: true }, { connect: async () => cdp as never });
+    expect(res).toMatchObject({ ok: false, reason: "dry-run" });
+    expect(cdp.clicks).toEqual([]);
+    expect(state.submitted).toBe(false);
+  });
 
   it("publish --diagnostic: readiness is READY on the complete annonce; without an address it is blocked by `address` only", async () => {
     const full = await runPublish(setup(), "ad", { diagnostic: true }, { connect: async () => liveWizard().cdp as never });

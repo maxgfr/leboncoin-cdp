@@ -3,6 +3,9 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runList, runNew } from "./annonce";
 import type { BrowserType } from "./config";
+import { STATUSES } from "./markdown";
+import { parsePrice } from "./price";
+import { shellCommand } from "./shell";
 import { formatValidationReport, validateAnnonce } from "./validate";
 import { VERSION } from "./types";
 
@@ -23,13 +26,13 @@ Usage:
   leboncoin validate <slug>
   leboncoin inspect <slug>
   leboncoin publish <slug> [--diagnostic] [--strict] [--shots] [--no-screenshot] [--yes] [--dry-run] [--timeout-submit <ms>]
-  leboncoin delete <slug> [--yes]
-  leboncoin edit <slug> [--no-screenshot] [--yes]
-  leboncoin renew|mark-sold|deactivate|reactivate <slug> [--yes]
+  leboncoin delete <slug> [--yes] [--dry-run]
+  leboncoin edit <slug> [--no-screenshot] [--yes] [--dry-run]
+  leboncoin renew|mark-sold|deactivate|reactivate <slug> [--yes] [--dry-run]
   leboncoin list [--status draft|published|deleted|sold|paused]
   leboncoin cu-sheet <slug> [--action publish|edit|delete|renew|mark-sold|deactivate|reactivate] [--json]
   leboncoin open [<slug>] [--real] [--action <a>] [--url <u>] [--deposit] [--json]
-  leboncoin record <slug> --url <ad url> [--status published|sold|paused|deleted|renewed]
+  leboncoin record <slug> --url '<ad url>' [--status published|sold|paused|deleted|renewed]
   leboncoin scrape --query "<query|url>" [scraper options]
 
 Commands:
@@ -66,7 +69,8 @@ Commands:
                 --strict = refuse to submit while fields are missing. --yes = auto-submit, and
                 only from the recognised final step. --shots = one screenshot per step + element
                 crops + post-submit into shots/. Writes form-map.json (every step) and
-                push-readiness.json.
+                push-readiness.json. Stops when the form holds « Non soumis au DPE » and
+                annonce.md does not: that exemption is the owner's to choose.
   delete        Remove a published ad (confirms unless --yes). Marked deleted locally only when
                 Leboncoin proves it (message, or the ad page is gone) — else "unconfirmed".
   edit          Re-open the published ad's modify form, re-fill it from annonce.md, screenshot;
@@ -76,7 +80,10 @@ Commands:
   deactivate    Pause a published ad without deleting it (status → paused).
   reactivate    Put a paused ad back online (status → published).
                 Controls are looked up on the ad page, in its « … » menu, then in its card on
-                « mes annonces »; the local status changes only with proof from the site.
+                « mes annonces »; the local status changes only with proof from the site. Clicks
+                and proofs are tied to the ad's id: when in doubt, nothing is clicked.
+                --dry-run (publish and every action above): say what would be done. No click,
+                nothing typed, uploaded or written.
   list/status   Show local annonces and their published state.
   cu-sheet      Computer-use sheet: annonces/<slug>/computer-use.md (--json prints it). Default
                 --action publish: the deposit URL, every value in form order, absolute photo
@@ -94,7 +101,10 @@ Commands:
   record        Write back an action done by computer use: leboncoin_url/_id (parsed from the ad
                 URL), status (default published; renewed = stays published + renewed_at) and its
                 timestamp. Removes handoff.json.
-  scrape        The original read-only scraper (search results + ad details).
+  scrape        The original read-only scraper (search results + ad details). Exit 2 when a page
+                or an ad could not be read (listed in failed_<name>.json).
+
+A flag the command does not support, or an extra argument, is refused before anything starts.
 
 Common options:
   --annonces-dir <dir>   Root of the local store            (default: ./annonces)
@@ -120,79 +130,81 @@ Publish/delete safety:
   finish there by computer use (leboncoin cu-sheet <slug>), then leboncoin record.
 `;
 
-export const COMMANDS = new Set([
-  "new",
-  "comparables",
-  "validate",
-  "publish",
-  "delete",
-  "list",
-  "status",
-  "scrape",
-  "login",
-  "auth",
-  "inspect",
-  "edit",
-  "renew",
-  "mark-sold",
-  "deactivate",
-  "reactivate",
-  "doctor",
-  "cu-sheet",
-  "open",
-  "record",
-]);
+/** Flags every command takes. */
+const COMMON_VALUES = ["annonces-dir"];
+const COMMON_BOOLS = ["json"];
+/** The browser options, for every command that can launch the scraper browser. */
+const BROWSER_VALUES = ["browser", "chrome-path", "port"];
+const BROWSER_BOOLS = ["reset-profile", "copy-profile"];
 
-const VALUE_FLAGS = new Set([
-  "query",
-  "output",
-  "config",
-  "browser",
-  "chrome-path",
-  "port",
-  "timeout",
-  "annonces-dir",
-  "max-pages",
-  "rate-limit",
-  "retries",
-  "output-dir",
-  "title",
-  "category",
-  "notes",
-  "price",
-  "zipcode",
-  "address",
-  "condition",
-  "attributes",
-  "status",
-  "timeout-submit",
-  "cookies-file",
-  "out",
-  "timeout-login",
-  "url",
-  "action",
-  "import",
-]);
+interface CommandSpec {
+  /** Positional arguments: [required, accepted]. */
+  args: [number, number];
+  values?: string[];
+  bools?: string[];
+}
 
-const BOOL_FLAGS = new Set([
-  "json",
-  "with-details",
-  "details-only",
-  "search-only",
-  "save-raw",
-  "reset-profile",
-  "yes",
-  "dry-run",
-  "diagnostic",
-  "strict",
-  "no-screenshot",
-  "shots",
-  "force",
-  "copy-profile",
-  "deposit",
-  "real",
-  "own-browser",
-]);
+const LIFECYCLE: CommandSpec = { args: [1, 1], values: BROWSER_VALUES, bools: [...BROWSER_BOOLS, "yes", "dry-run"] };
+const LOGIN: CommandSpec = { args: [0, 0], values: [...BROWSER_VALUES, "cookies-file", "out", "timeout-login"], bools: BROWSER_BOOLS };
+const LIST: CommandSpec = { args: [0, 0], values: ["status"] };
+
+/**
+ * What each command understands. Anything else is refused before the command starts:
+ * a flag that is accepted and ignored is a promise broken in silence (a `--dry-run`
+ * that deletes).
+ */
+const SPECS: Record<string, CommandSpec> = {
+  new: { args: [1, 1], values: ["title", "category", "notes", "price", "zipcode", "address", "condition", "attributes"], bools: ["force"] },
+  comparables: {
+    args: [1, 1],
+    values: [...BROWSER_VALUES, "query", "max-pages", "timeout", "import"],
+    bools: [...BROWSER_BOOLS, "with-details", "own-browser"],
+  },
+  validate: { args: [1, 1] },
+  inspect: { args: [1, 1], values: BROWSER_VALUES, bools: BROWSER_BOOLS },
+  publish: {
+    args: [1, 1],
+    values: [...BROWSER_VALUES, "timeout-submit"],
+    bools: [...BROWSER_BOOLS, "yes", "dry-run", "diagnostic", "strict", "no-screenshot", "shots"],
+  },
+  delete: LIFECYCLE,
+  edit: { ...LIFECYCLE, bools: [...(LIFECYCLE.bools ?? []), "no-screenshot"] },
+  renew: LIFECYCLE,
+  "mark-sold": LIFECYCLE,
+  deactivate: LIFECYCLE,
+  reactivate: LIFECYCLE,
+  list: LIST,
+  status: LIST,
+  "cu-sheet": { args: [1, 1], values: ["action"] },
+  open: { args: [0, 1], values: [...BROWSER_VALUES, "url", "action"], bools: [...BROWSER_BOOLS, "deposit", "real"] },
+  record: { args: [1, 1], values: ["url", "status"] },
+  doctor: { args: [0, 1], values: [...BROWSER_VALUES, "query", "out"], bools: BROWSER_BOOLS },
+  login: LOGIN,
+  auth: LOGIN,
+  scrape: {
+    args: [0, 0],
+    values: [...BROWSER_VALUES, "query", "output", "config", "timeout", "max-pages", "rate-limit", "retries", "output-dir"],
+    bools: [...BROWSER_BOOLS, "with-details", "details-only", "search-only", "save-raw"],
+  },
+};
+
+export const COMMANDS = new Set(Object.keys(SPECS));
+
+const VALUE_FLAGS = new Set([...COMMON_VALUES, ...Object.values(SPECS).flatMap((c) => c.values ?? [])]);
+const BOOL_FLAGS = new Set([...COMMON_BOOLS, ...Object.values(SPECS).flatMap((c) => c.bools ?? [])]);
+
+/** Flags of one command that contradict or silence each other: refused together. */
+const CONFLICTS: [command: string, flag: string, others: string[]][] = [
+  ["comparables", "own-browser", ["import", "max-pages", "with-details", "timeout", ...BROWSER_VALUES, ...BROWSER_BOOLS]],
+  ["comparables", "import", ["query", "max-pages", "with-details", "timeout", ...BROWSER_VALUES, ...BROWSER_BOOLS]],
+  ["open", "real", ["port", ...BROWSER_BOOLS]],
+  ["scrape", "config", ["query", "output"]],
+  ["scrape", "search-only", ["with-details", "details-only"]],
+  ...["publish", "delete", "edit", "renew", "mark-sold", "deactivate", "reactivate"].map((c): [string, string, string[]] => [c, "dry-run", BROWSER_BOOLS]),
+];
+
+/** Flags holding a whole number, with the smallest one that makes sense. */
+const INTEGERS: Record<string, number> = { port: 1, timeout: 1, "timeout-login": 0, "timeout-submit": 0, "max-pages": 1, "rate-limit": 0, retries: 0 };
 
 const SHORT: Record<string, string> = {
   q: "query",
@@ -258,6 +270,11 @@ export function parseArgs(argv: string[]): Parsed {
       continue;
     }
 
+    const spec = SPECS[command] as CommandSpec;
+    if (BOOL_FLAGS.has(key) || VALUE_FLAGS.has(key)) {
+      const known = [...COMMON_VALUES, ...COMMON_BOOLS, ...(spec.values ?? []), ...(spec.bools ?? [])];
+      if (!known.includes(key)) fail(`--${key} is not supported by \`${command}\`: nothing was done (run --help for the supported options)`);
+    }
     if (BOOL_FLAGS.has(key)) {
       if (inlineVal !== undefined) fail(`--${key} is a boolean flag and does not take a value`);
       bools.add(key);
@@ -274,7 +291,21 @@ export function parseArgs(argv: string[]): Parsed {
       value = next;
       i++;
     }
+    // An empty value is an unset shell variable more often than a wish: only `new` has a use for it.
+    if (value === "" && command !== "new") fail(`empty value for --${key}`);
+    const min = INTEGERS[key];
+    if (min !== undefined && !(/^\d+$/.test(value) && Number(value) >= min)) fail(`--${key} must be a whole number, ${min} or more (got "${value}")`);
     values[key] = value;
+  }
+
+  const [required, accepted] = (SPECS[command] as CommandSpec).args;
+  if (positional.length < required) fail(`missing <slug> (e.g. leboncoin ${command} macbook-air-m1)`);
+  if (positional.length > accepted) fail(`unexpected argument "${positional[accepted]}" for \`${command}\`: nothing was done`);
+  const given = (flag: string): boolean => flag in values || bools.has(flag);
+  for (const [cmd, flag, others] of CONFLICTS) {
+    if (cmd !== command || !given(flag)) continue;
+    const clash = others.find(given);
+    if (clash) fail(`--${flag} and --${clash} cannot be used together`);
   }
 
   return { command, positional, values, bools };
@@ -285,9 +316,15 @@ function annoncesDirOf(p: Parsed): string {
 }
 
 function intOf(raw: string | undefined): number | undefined {
+  return raw === undefined ? undefined : Number(raw); // checked by parseArgs (INTEGERS)
+}
+
+/** The whole amount, or a refusal: « 259 000 » is never read as 259. */
+function priceOf(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
-  const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) ? n : undefined;
+  const price = parsePrice(raw);
+  if (price === null) fail(`--price "${raw}" is not an amount in euros (e.g. 650, "259 000", "1.250,50")`);
+  return price as number;
 }
 
 /** Parse `--attributes "brand=Apple,model=MacBook Air M1"` into a map. */
@@ -296,18 +333,15 @@ function parseAttributes(raw: string | undefined): Record<string, string> | unde
   const out: Record<string, string> = {};
   for (const pair of raw.split(",")) {
     const eq = pair.indexOf("=");
-    if (eq === -1) continue;
     const k = pair.slice(0, eq).trim();
-    const v = pair.slice(eq + 1).trim();
-    if (k) out[k] = v;
+    if (eq === -1 || !k) fail(`--attributes "${pair.trim()}" is not a k=v pair (a value holding a comma goes in annonce.md)`);
+    out[k] = pair.slice(eq + 1).trim();
   }
   return Object.keys(out).length ? out : undefined;
 }
 
 function requireSlug(p: Parsed): string {
-  const slug = p.positional[0];
-  if (!slug) fail(`missing <slug> (e.g. leboncoin ${p.command} macbook-air-m1)`);
-  return slug as string;
+  return p.positional[0] as string; // parseArgs refused the command without it
 }
 
 /** Commands that drive the browser and pick it up from --browser / --chrome-path / --reset-profile. */
@@ -350,7 +384,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         title: p.values.title,
         category: p.values.category,
         notes: p.values.notes,
-        price: intOf(p.values.price),
+        price: priceOf(p.values.price),
         zipcode: p.values.zipcode,
         address: p.values.address,
         condition: p.values.condition,
@@ -360,13 +394,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       if (json) process.stdout.write(JSON.stringify(r, null, 2) + "\n");
       else {
         process.stderr.write(`leboncoin: created ${r.markdown}\n`);
-        process.stderr.write(`  add photos to ${r.dir}/photos/, write the description, then: leboncoin validate ${slug}\n`);
+        process.stderr.write(`  add photos to ${r.dir}/photos/, write the description, then: ${shellCommand("leboncoin", "validate", slug)}\n`);
       }
       return;
     }
 
     case "list":
     case "status": {
+      if (p.values.status && !(STATUSES as string[]).includes(p.values.status))
+        fail(`--status must be one of ${STATUSES.join(", ")} (got "${p.values.status}")`);
       const rows = runList(annoncesDirOf(p), p.values.status);
       if (json) {
         process.stdout.write(JSON.stringify(rows, null, 2) + "\n");
@@ -392,7 +428,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
 
     case "scrape": {
       const { runScrape } = await import("./scrape");
-      await runScrape({
+      const r = await runScrape({
         query: p.values.query,
         output: p.values.output,
         configFile: p.values.config,
@@ -411,6 +447,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         outputDir: p.values["output-dir"],
         saveRaw: p.bools.has("save-raw"),
       });
+      if (json) process.stdout.write(JSON.stringify(r, null, 2) + "\n");
+      if (!r.complete) process.exit(2);
       return;
     }
 
@@ -418,7 +456,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       const slug = requireSlug(p);
       const importFile = p.values.import;
       if (importFile !== undefined || p.bools.has("own-browser")) {
-        if (importFile !== undefined && p.bools.has("own-browser")) fail("--own-browser and --import are two separate steps: run one at a time");
         const own = await import("./comparables-own");
         try {
           if (importFile !== undefined) {
@@ -441,11 +478,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         withDetails: p.bools.has("with-details"),
         browser: p.values.browser as BrowserType | undefined,
         chromePath: p.values["chrome-path"],
+        resetProfile: p.bools.has("reset-profile"),
         copyProfile: p.bools.has("copy-profile"),
         debuggingPort: intOf(p.values.port),
         pageTimeout: intOf(p.values.timeout),
       });
       if (json) process.stdout.write(JSON.stringify(r, null, 2) + "\n");
+      if (!r.complete) process.exit(2);
       return;
     }
 
@@ -462,7 +501,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       if (r.error) fail(r.error);
       if (!r.ok) {
         process.stdout.write(formatValidationReport(r.validation) + "\n");
-        fail(`refusing to build a computer-use sheet for an invalid annonce — fix it, then: leboncoin validate ${slug}`);
+        fail(`refusing to build a computer-use sheet for an invalid annonce — fix it, then: ${shellCommand("leboncoin", "validate", slug)}`);
       }
       if (json) process.stdout.write(JSON.stringify(r.sheet, null, 2) + "\n");
       else {
@@ -470,7 +509,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         const sheet = r.sheet;
         if (sheet?.action === "publish" && sheet.handoff)
           process.stderr.write(`  resume from the CDP handoff (${sheet.handoff.reason}) — see the top of the sheet\n`);
-        if (sheet) process.stderr.write(`  next: leboncoin open ${slug} --real${action === "publish" ? "" : ` --action ${action}`}\n`);
+        if (sheet)
+          process.stderr.write(`  next: ${shellCommand("leboncoin", "open", slug, "--real", ...(action === "publish" ? [] : ["--action", action]))}\n`);
       }
       return;
     }
@@ -511,7 +551,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
 
     case "record": {
       const slug = requireSlug(p);
-      if (!p.values.url) fail(`missing --url <ad url> (e.g. leboncoin record ${slug} --url https://www.leboncoin.fr/ad/informatique/1234567890)`);
+      if (!p.values.url)
+        fail(`missing --url <ad url> (e.g. ${shellCommand("leboncoin", "record", slug, "--url", "https://www.leboncoin.fr/ad/informatique/1234567890")})`);
       const { runRecord } = await import("./computer-use");
       let r: Awaited<ReturnType<typeof runRecord>>;
       try {
@@ -548,7 +589,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       });
       if (json) process.stdout.write(JSON.stringify(r, null, 2) + "\n");
       else {
-        if (r.handoff) process.stderr.write(`leboncoin: handoff → computer use: ${r.handoff} (leboncoin cu-sheet ${slug})\n`);
+        if (r.handoff) process.stderr.write(`leboncoin: handoff → computer use: ${r.handoff} (${shellCommand("leboncoin", "cu-sheet", slug)})\n`);
         if (r.missing && r.missing.length) process.stderr.write(`leboncoin: ask the user about → ${r.missing.join(", ")}\n`);
         for (const w of r.report?.warnings ?? []) process.stderr.write(`leboncoin: note → ${w}\n`);
       }
@@ -582,9 +623,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     case "delete": {
       const slug = requireSlug(p);
       const { runDelete } = await import("./delete");
-      const r = await runDelete(annoncesDirOf(p), slug, { yes: p.bools.has("yes") });
+      const r = await runDelete(annoncesDirOf(p), slug, { yes: p.bools.has("yes"), dryRun: p.bools.has("dry-run") });
       if (json) process.stdout.write(JSON.stringify(r, null, 2) + "\n");
-      if (!r.ok) process.exit(2);
+      if (!r.ok && r.reason !== "dry-run") process.exit(2);
       return;
     }
 
@@ -604,10 +645,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       } as const;
       const r = await actions[p.command as keyof typeof actions](annoncesDirOf(p), slug, {
         yes: p.bools.has("yes"),
+        dryRun: p.bools.has("dry-run"),
         screenshot: !p.bools.has("no-screenshot"),
       });
       if (json) process.stdout.write(JSON.stringify(r, null, 2) + "\n");
-      if (!r.ok) process.exit(2);
+      if (!r.ok && r.reason !== "dry-run") process.exit(2);
       return;
     }
   }

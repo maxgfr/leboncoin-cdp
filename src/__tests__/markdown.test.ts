@@ -226,3 +226,58 @@ describe("listAnnonces", () => {
     expect(listAnnonces(join(tmpdir(), "does-not-exist-xyz"))).toEqual([]);
   });
 });
+
+describe("what the frontmatter cannot express is an error, never a value dropped", () => {
+  const read = (lines: string[]) => {
+    const dir = scratch();
+    writeFileSync(join(dir, ANNONCE_FILENAME), `---\n${lines.join("\n")}\n---\nBody\n`);
+    return parseAnnonce(dir);
+  };
+
+  it.each([
+    [["photos: [public.jpg]"], ["public.jpg"]],
+    [["photos: [a.jpg, 'b, c.jpg', \"d.jpg\"]  # two rooms"], ["a.jpg", "b, c.jpg", "d.jpg"]],
+    [
+      ["photos:", "- a.jpg", "- b.jpg"],
+      ["a.jpg", "b.jpg"],
+    ],
+    [["photos:", "    - a.jpg"], ["a.jpg"]],
+    [["photos: []"], []],
+    [["photos:"], []],
+    [["title: x"], []],
+  ])("reads the photo selection %j", (lines, photos) => {
+    expect(read(lines).photos).toEqual(photos);
+  });
+
+  it.each([
+    [["photos: public.jpg"]],
+    [["photos: [a.jpg"]],
+    [["photos: [a.jpg, [b.jpg]]"]],
+    [["photos: [", "  a.jpg", "]"]],
+    [["photos: {a: b}"]],
+    [["photos: *all"]],
+    [["photos: |", "  a.jpg"]],
+    [["photos:", "  a.jpg"]],
+    [["photos:", "  - a.jpg", "  b.jpg"]],
+    [["photos:", "  -a.jpg"]],
+    [["photos:", '  - ""']],
+    [["photos: [a.jpg]", "photos: []"]],
+    [["  photos: [a.jpg]"]],
+    [["photos : [a.jpg]"]],
+  ])("refuses the photo selection %j instead of selecting every photo", (lines) => {
+    expect(() => read(lines)).toThrow(/annonce\.md/);
+  });
+
+  it("keeps a value that merely looks like a list or a number as it was written", () => {
+    expect(read(['title: "[Vends] vélo"', "zipcode: 01000"])).toMatchObject({ title: "[Vends] vélo", zipcode: "01000" });
+    expect(read(["title: [Vends] vélo"]).title).toBe("[Vends] vélo");
+  });
+
+  it("reads a whole price or refuses it, and refuses an unknown status", () => {
+    expect(read(["price: 259 000 €"]).price).toBe(259000);
+    expect(read(['price: "1.250,50"']).price).toBe(1250.5);
+    expect(read(["price: 1.250"]).price).toBe(1250);
+    expect(() => read(["price: 259k"])).toThrow(/price/);
+    expect(() => read(["status: Published"])).toThrow(/status/);
+  });
+});

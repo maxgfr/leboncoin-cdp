@@ -9,7 +9,7 @@
  * the live form.
  */
 import path from "node:path";
-import { listPhotoFiles, parseAnnonce, PLACEHOLDER_BODY } from "./markdown";
+import { listPhotoFiles, parseAnnonce, photoProblem, PLACEHOLDER_BODY } from "./markdown";
 import type { Annonce } from "./types";
 
 export interface ValidationIssue {
@@ -60,7 +60,9 @@ export function validateAnnonce(dir: string): ValidationResult {
   if (!a.category.trim()) issues.push({ field: "category", message: "category is required" });
 
   if (!Number.isFinite(a.price) || a.price <= 0) {
-    issues.push({ field: "price", message: "price must be a positive number" });
+    issues.push({ field: "price", message: "price must be a positive amount in euros (650, 259 000 €, 1.250,50)" });
+  } else if (!Number.isInteger(a.price)) {
+    warnings.push({ field: "price", message: `${a.price} € has cents: Leboncoin's price fields are made for whole euros, check what the form shows` });
   }
 
   if (!/^\d{5}$/.test(a.zipcode.trim())) {
@@ -77,13 +79,14 @@ export function validateAnnonce(dir: string): ValidationResult {
   const photos = listPhotoFiles(dir);
   if (photos.length === 0) {
     issues.push({ field: "photos", message: "at least one photo is required in photos/" });
-  } else if (photos.length > PHOTOS_MAX) {
-    warnings.push({ field: "photos", message: `${photos.length} photos; Leboncoin caps around ${PHOTOS_MAX} — the extras may be ignored` });
   }
-  for (const p of a.photos) {
-    if (!photos.includes(p)) {
-      issues.push({ field: "photos", message: `listed photo not found in photos/: ${p}` });
-    }
+  const selected = a.photos.length ? a.photos : photos;
+  if (selected.length > PHOTOS_MAX) {
+    warnings.push({ field: "photos", message: `${selected.length} photos; Leboncoin caps around ${PHOTOS_MAX} — the extras may be ignored` });
+  }
+  for (const p of selected) {
+    const problem = photoProblem(dir, p);
+    if (problem) issues.push({ field: "photos", message: problem });
   }
 
   const body = a.description.trim();

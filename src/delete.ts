@@ -4,24 +4,28 @@
  * card on « mes annonces ») + confirmation, and marks the annonce deleted locally
  * ONLY with proof: a deletion message, or the ad page reloaded and gone. Without
  * proof the result is `unconfirmed` and annonce.md is left untouched.
- * Confirms on the terminal unless `--yes`.
+ * Every click and every proof is tied to that ad's id (ad-scope.ts).
+ * Confirms on the terminal unless `--yes`; `--dry-run` only says what it would do.
  *
  * Like publish, the connection and the y/N prompt are injectable so tests run
  * with a fake CDP client, no browser, no stdin.
  */
 import path from "node:path";
+import { saysGone } from "./ad-scope";
 import { ensureLoggedIn } from "./auth";
 import type { CDPClient } from "./cdp";
 import { isOnCaptcha, waitForCaptchaResolution } from "./captcha";
 import { promptYesNo } from "./confirm";
 import { logger } from "./logger";
-import { clickManageControl, confirmIfAsked, proveOutcome } from "./manage-actions";
+import { type ControlPlace, clickManageControl, confirmIfAsked, describePlace, findManageControl, proveOutcome, targetOf } from "./manage-actions";
 import { parseAnnonce, writeAnnonce } from "./markdown";
 import { captureScreenshot } from "./screenshot";
 import { MANAGE } from "./selectors";
 
 export interface DeleteOptions {
   yes?: boolean;
+  /** Find the control and stop: no click, no file written, no question asked. */
+  dryRun?: boolean;
 }
 
 export interface DeleteDeps {
@@ -32,7 +36,9 @@ export interface DeleteDeps {
 export interface DeleteResult {
   ok: boolean;
   /** `unconfirmed`: clicked, but no proof the ad is gone — local status unchanged. */
-  reason?: "aborted" | "not-published" | "login-required" | "control-not-found" | "unconfirmed";
+  reason?: "aborted" | "not-published" | "login-required" | "control-not-found" | "unconfirmed" | "dry-run";
+  /** dry-run: where the control was found. */
+  place?: ControlPlace;
   /** How the deletion was proven (confirmation-text / ad-page-gone). */
   proof?: string;
   previewPng?: string;
@@ -50,7 +56,9 @@ export async function runDelete(annoncesDir: string, slug: string, opts: DeleteO
     throw new Error(`annonce "${slug}" is not published (no leboncoin_id) — nothing to delete`);
   }
 
-  if (!opts.yes) {
+  const ad = targetOf(a);
+
+  if (!opts.yes && !opts.dryRun) {
     const confirm = deps.confirm ?? promptYesNo;
     const yes = await confirm(`Delete "${a.title}" (${a.leboncoin_url ?? a.leboncoin_id}) from Leboncoin? [y/N] `);
     if (!yes) {
@@ -73,16 +81,29 @@ export async function runDelete(annoncesDir: string, slug: string, opts: DeleteO
       return { ok: false, reason: "login-required" };
     }
 
-    if (!(await clickManageControl(cdp, a.leboncoin_id, MANAGE.deleteButton))) {
+    const notFound = (): DeleteResult => {
       // Don't mark the ad deleted locally when we never even found the control —
       // that would desync local state from a still-live ad.
-      logger.error(`Delete control not found — open « mes annonces » (${MANAGE.listingUrl}) and delete it manually.`);
+      logger.error(`No delete control that is certainly this ad's: open « mes annonces » (${MANAGE.listingUrl}) and delete it manually.`);
       return { ok: false, reason: "control-not-found" };
+    };
+    if (opts.dryRun) {
+      const place = await findManageControl(cdp, ad, MANAGE.deleteButton);
+      if (!place) return notFound();
+      logger.info(`Dry run: would click « Supprimer » on ${describePlace(place)}, for "${a.title}" (${target}). Nothing clicked, nothing written.`);
+      return { ok: false, reason: "dry-run", place };
     }
-    await confirmIfAsked(cdp, MANAGE.confirmButton);
+
+    // An ad page that is already gone (or a URL that never worked) proves nothing later.
+    const goneBefore = await saysGone(cdp, ad, MANAGE.goneMarkers);
+    const before = await clickManageControl(cdp, ad, MANAGE.deleteButton, { markers: MANAGE.deletedMarkers });
+    if (!before) return notFound();
+    const confirmed = await confirmIfAsked(cdp, ad, MANAGE.confirmButton, before);
+    if (confirmed === "refused") logger.warn("A dialog opened, but nothing ties it to this ad: it was not confirmed.");
 
     // Proof first: a deletion message, else re-open the ad page and require it to be gone.
-    const proof = await proveOutcome(cdp, { markers: MANAGE.deletedMarkers, reloadUrl: target, goneMarkers: MANAGE.goneMarkers });
+    const reload = goneBefore ? {} : { reloadUrl: target, goneMarkers: MANAGE.goneMarkers };
+    const proof = await proveOutcome(cdp, ad, { markers: MANAGE.deletedMarkers, ...reload }, before);
     if (!proof) {
       const png = path.join(dir, "delete-unconfirmed.png");
       const previewPng = (await captureScreenshot(cdp, png)) ? png : undefined;

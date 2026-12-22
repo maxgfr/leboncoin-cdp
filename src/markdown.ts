@@ -10,10 +10,13 @@
  *
  * Frontmatter is parsed/serialized by a tiny hand-rolled YAML subset (flat
  * scalars + one nested `attributes:` map + a `photos:` list) so the shipped
- * bundle stays zero-dependency — no `yaml` at runtime.
+ * bundle stays zero-dependency — no `yaml` at runtime. What the subset does not
+ * cover is an ERROR, never a value silently dropped: a photo selection read as
+ * "no selection" would put every image of the folder online.
  */
 import fs from "node:fs";
 import path from "node:path";
+import { parsePrice } from "./price";
 import type { Annonce, AnnonceStatus } from "./types";
 
 export const ANNONCE_FILENAME = "annonce.md";
@@ -21,7 +24,7 @@ export const PHOTOS_DIRNAME = "photos";
 export const PLACEHOLDER_BODY = "<!-- Décris ton article ici (état, détails, raison de la vente…). L'IA améliorera ce texte. -->";
 
 const PHOTO_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
-const STATUSES: AnnonceStatus[] = ["draft", "published", "deleted", "sold", "paused"];
+export const STATUSES: AnnonceStatus[] = ["draft", "published", "deleted", "sold", "paused"];
 
 /* ───────────────────────────── parsing ───────────────────────────── */
 
@@ -79,15 +82,36 @@ function parseScalar(s: string): string | number | boolean {
   const t = s.trim();
   if (t === "true") return true;
   if (t === "false") return false;
-  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+  // Only when nothing is lost: "01000" (a zipcode) and "1.250" (a price) stay as written.
+  if (/^-?\d+(\.\d+)?$/.test(t) && String(Number(t)) === t) return Number(t);
   return unquote(t);
+}
+
+/** An inline list, `[a.jpg, "b, c.jpg"]`. Null when it is not exactly that. */
+function parseFlowList(s: string): string[] | null {
+  if (!s.startsWith("[") || !s.endsWith("]")) return null;
+  const inner = s.slice(1, -1).trim();
+  if (!inner) return [];
+  const item = /\s*("(?:[^"\\]|\\["\\])*"|'(?:[^']|'')*'|[^\s"'[\]{},#&*!|>%@`][^"'[\]{},#]*)\s*(,|$)/y;
+  const out: string[] = [];
+  while (item.lastIndex < inner.length) {
+    const m = item.exec(inner);
+    if (!m) return null;
+    out.push(unquote((m[1] as string).trim()));
+    // A trailing comma is fine in YAML; an empty item is not.
+    if (m[2] === "") break;
+  }
+  return out;
 }
 
 type FrontValue = string | number | boolean | string[] | Record<string, string>;
 
 function parseFrontmatter(fm: string): Record<string, FrontValue> {
-  const out: Record<string, FrontValue> = {};
+  const out: Record<string, FrontValue> = Object.create(null);
   const lines = fm.split("\n");
+  const bad = (at: number, why: string): never => {
+    throw new Error(`annonce.md: ${why} (frontmatter line ${at + 1}: "${(lines[at] ?? "").trim()}")`);
+  };
   let i = 0;
   while (i < lines.length) {
     const line = lines[i] ?? "";
@@ -96,43 +120,44 @@ function parseFrontmatter(fm: string): Record<string, FrontValue> {
       continue;
     }
     const m = line.match(/^([A-Za-z_][\w-]*):(.*)$/);
-    if (!m) {
-      i++;
+    if (!m) return bad(i, "unsupported syntax, expected `key: value`");
+    const key = m[1] as string;
+    if (key in out) bad(i, `\`${key}\` is set twice`);
+    const rest = stripComment(m[2] ?? "");
+    const at = i++; // the lines below belong to this key, if any
+
+    if (rest !== "") {
+      const list = key === "photos" || rest === "[]" ? parseFlowList(rest) : null;
+      if (list) out[key] = list;
+      else if (rest === "{}") out[key] = {};
+      else if (/^[|>][-+\d]*$/.test(rest)) bad(at, `multi-line values are not supported (\`${key}\`)`);
+      else out[key] = parseScalar(rest);
       continue;
     }
-    const key = m[1] as string;
-    const rest = stripComment(m[2] ?? "");
 
-    if (rest === "") {
-      // A nested block (map or list) may follow as indented lines (comment lines skipped).
-      const block: string[] = [];
-      let j = i + 1;
-      while (j < lines.length && /^\s+\S/.test(lines[j] ?? "")) {
-        if (!isCommentLine(lines[j] as string)) block.push(lines[j] as string);
-        j++;
-      }
-      if (block.length && (block[0] as string).trimStart().startsWith("- ")) {
-        out[key] = block.map((b) => String(parseScalar(stripComment(b.trim().replace(/^-\s*/, "")))));
-      } else if (block.length) {
-        const map: Record<string, string> = {};
-        for (const b of block) {
-          const bm = b.trim().match(/^(.+?):\s*(.*)$/);
-          if (bm) map[unquote((bm[1] as string).trim())] = String(parseScalar(stripComment(bm[2] as string)));
-        }
-        out[key] = map;
-      } else {
-        out[key] = "";
-      }
-      i = j;
-    } else if (rest === "[]") {
-      out[key] = [];
-      i++;
-    } else if (rest === "{}") {
-      out[key] = {};
-      i++;
+    // A nested block (map or list) may follow: indented lines, or `- item` lines at column 0 (comment lines skipped).
+    const block: { text: string; at: number }[] = [];
+    for (; i < lines.length; i++) {
+      const l = lines[i] as string;
+      if (!l.trim() || isCommentLine(l)) continue;
+      if (!/^\s/.test(l) && !/^-(\s|$)/.test(l)) break;
+      block.push({ text: l.trim(), at: i });
+    }
+    const first = block[0];
+    if (!first) out[key] = "";
+    else if (/^-(\s|$)/.test(first.text)) {
+      out[key] = block.map((b) => {
+        if (!/^-\s/.test(b.text)) bad(b.at, `expected \`- item\` in the \`${key}\` list`);
+        return String(parseScalar(stripComment(b.text.slice(1))));
+      });
     } else {
-      out[key] = parseScalar(rest);
-      i++;
+      const map: Record<string, string> = {};
+      for (const b of block) {
+        const bm = b.text.match(/^("(?:[^"\\]|\\.)*"|.+?):\s*(.*)$/);
+        if (!bm) return bad(b.at, `expected \`name: value\` under \`${key}\``);
+        map[unquote((bm[1] as string).trim())] = String(parseScalar(stripComment(bm[2] ?? "")));
+      }
+      out[key] = map;
     }
   }
   return out;
@@ -146,8 +171,34 @@ function optStr(v: FrontValue | undefined): string | undefined {
   return s === "" ? undefined : s;
 }
 function normStatus(v: FrontValue | undefined): AnnonceStatus {
+  if (v === undefined || v === "") return "draft";
   const s = str(v) as AnnonceStatus;
-  return STATUSES.includes(s) ? s : "draft";
+  // Read as "draft", a mistyped « Published » would let the same ad be published twice.
+  if (!STATUSES.includes(s)) throw new Error(`annonce.md: unknown status "${str(v)}" (expected ${STATUSES.join(", ")})`);
+  return s;
+}
+/** 0 = no price yet. One that cannot be read whole is refused: it would be rewritten, or published, as something else. */
+function priceOf(v: FrontValue | undefined): number {
+  const raw = str(v).trim();
+  if (!raw && typeof v !== "object") return 0;
+  const price = parsePrice(raw);
+  if (price === null) throw new Error(`annonce.md: price "${raw}" is not an amount in euros (650, 259 000 €, 1.250,50)`);
+  return price;
+}
+/** The photo selection. Anything but a list is refused: read as "none given", it would select every photo. */
+function photoList(v: FrontValue | undefined): string[] {
+  if (v === undefined || v === "") return [];
+  if (!Array.isArray(v) || v.some((p) => !p.trim())) {
+    throw new Error(
+      "annonce.md: `photos` must be a list of file names: `photos: [front.jpg, back.jpg]`, or one `- front.jpg` per line (`[]` = every image in photos/)",
+    );
+  }
+  return v;
+}
+function attributeMap(v: FrontValue | undefined): Record<string, string> {
+  if (v === undefined || v === "") return {};
+  if (typeof v !== "object" || Array.isArray(v)) throw new Error("annonce.md: `attributes` must hold one indented `name: value` per line");
+  return v;
 }
 
 /** Parse `<dir>/annonce.md` into an Annonce (slug derived from the folder). */
@@ -156,19 +207,18 @@ export function parseAnnonce(dir: string): Annonce {
   const raw = fs.readFileSync(file, "utf8");
   const { fm, body } = splitFrontmatter(raw);
   const f = parseFrontmatter(fm);
-  const priceNum = typeof f.price === "number" ? f.price : Number(str(f.price)) || 0;
   return {
     slug: path.basename(path.resolve(dir)),
     title: str(f.title),
     category: str(f.category),
-    price: priceNum,
+    price: priceOf(f.price),
     zipcode: str(f.zipcode),
     city: optStr(f.city),
     address: optStr(f.address),
     condition: optStr(f.condition),
     shipping: f.shipping === true ? true : f.shipping === false ? false : undefined,
-    attributes: f.attributes && typeof f.attributes === "object" && !Array.isArray(f.attributes) ? (f.attributes as Record<string, string>) : {},
-    photos: Array.isArray(f.photos) ? f.photos.map(String) : [],
+    attributes: attributeMap(f.attributes),
+    photos: photoList(f.photos),
     status: normStatus(f.status),
     leboncoin_id: optStr(f.leboncoin_id),
     leboncoin_url: optStr(f.leboncoin_url),
@@ -286,13 +336,35 @@ export function listPhotoFiles(dir: string): string[] {
     .sort();
 }
 
-/** Absolute paths to the photos to upload, in order (frontmatter list wins). */
+/**
+ * Why `name` may not be uploaded, or null. A photo is an image file of the
+ * listing's photos/ folder, and stays inside the listing folder once its symlinks
+ * (and those of photos/ itself) are followed: anything else is somebody's private file.
+ */
+export function photoProblem(dir: string, name: string): string | null {
+  if (!listPhotoFiles(dir).includes(name)) return `listed photo not found in photos/: ${name}`;
+  try {
+    const real = fs.realpathSync(path.join(dir, PHOTOS_DIRNAME, name));
+    if (!real.startsWith(fs.realpathSync(dir) + path.sep)) return `photo is a link to a file outside the listing folder: ${name}`;
+    if (!fs.statSync(real).isFile()) return `photo is not a file: ${name}`;
+    fs.accessSync(real, fs.constants.R_OK);
+    return null;
+  } catch {
+    return `photo cannot be read: ${name}`;
+  }
+}
+
+/** Absolute paths to the photos to upload, in order (frontmatter list wins). Throws when one of them may not be. */
 export function resolvePhotoPaths(dir: string, a: Annonce): string[] {
   const names = a.photos?.length ? a.photos : listPhotoFiles(dir);
+  for (const n of names) {
+    const problem = photoProblem(dir, n);
+    if (problem) throw new Error(`annonce "${a.slug}": ${problem}`);
+  }
   return names.map((n) => path.resolve(dir, PHOTOS_DIRNAME, n));
 }
 
-/** Parse every annonce under `root` (skips malformed folders). */
+/** Parse every annonce under `root`. One that cannot be read is skipped, and said so on stderr. */
 export function listAnnonces(root: string): Annonce[] {
   if (!fs.existsSync(root)) return [];
   const out: Annonce[] = [];
@@ -307,8 +379,8 @@ export function listAnnonces(root: string): Annonce[] {
     if (isDir && fs.existsSync(path.join(dir, ANNONCE_FILENAME))) {
       try {
         out.push(parseAnnonce(dir));
-      } catch {
-        /* skip malformed annonce */
+      } catch (e) {
+        process.stderr.write(`leboncoin: skipped ${name}: ${(e as Error).message}\n`);
       }
     }
   }

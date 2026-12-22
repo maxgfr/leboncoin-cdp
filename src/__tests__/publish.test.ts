@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -141,7 +141,7 @@ describe("runPublish over the live wizard", () => {
   it("writes push-readiness.json (ready on the final step)", async () => {
     const { dir, root } = setupDraft();
     const { cdp } = liveSite();
-    const res = await runPublish(root, "ad", { dryRun: true }, { connect: async () => cdp as never });
+    const res = await runPublish(root, "ad", { diagnostic: true }, { connect: async () => cdp as never });
     expect(existsSync(join(dir, "push-readiness.json"))).toBe(true);
     expect(res.report?.readiness?.blockers).toEqual([]);
     expect(res.report?.readiness?.ready).toBe(true);
@@ -252,4 +252,163 @@ it("refuses an unfinished description even with --yes before connecting", async 
   const connect = vi.fn();
   await expect(runPublish(root, "ad", { yes: true }, { connect })).rejects.toThrow(/description.*placeholder/);
   expect(connect).not.toHaveBeenCalled();
+});
+
+describe("--dry-run", () => {
+  it("clicks, types, uploads and writes nothing, even with --yes; it still names what is missing", async () => {
+    const { dir, root } = setupDraft({ address: undefined });
+    const files = () => readdirSync(dir, { recursive: true }).map(String).sort();
+    const before = files();
+    const { cdp, state } = liveSite();
+    const html = () => cdp.document.body.innerHTML.replace(/ data-lbc-ref="[^"]*"/g, "");
+    const values = () => Array.from(cdp.document.querySelectorAll<HTMLInputElement>("input, textarea")).map((e) => e.value);
+    const [page, typed] = [html(), values()];
+    const res = await runPublish(root, "ad", { dryRun: true, yes: true, shots: true }, { connect: async () => cdp as never });
+    expect(res).toMatchObject({ ok: false, reason: "dry-run" });
+    expect(res.missing).toEqual([expect.stringMatching(/^address \(missing in annonce/)]);
+    expect(cdp.clicks).toEqual([]);
+    expect(cdp.uploaded).toEqual([]);
+    expect(html()).toBe(page);
+    expect(values()).toEqual(typed);
+    expect(state.page).toBe("step1");
+    expect(files()).toEqual(before);
+  });
+});
+
+describe("photos come from inside the listing folder only", () => {
+  const PRIVATE = "private.jpg";
+  function withPrivateFile(): { dir: string; root: string } {
+    const s = setupDraft();
+    writeFileSync(join(s.root, PRIVATE), "secret");
+    return s;
+  }
+  const cases: [string, (dir: string) => void][] = [
+    ["a path that climbs out of photos/", (dir) => writeAnnonce(dir, { ...draft, photos: ["../../private.jpg"] })],
+    ["an absolute path", (dir) => writeAnnonce(dir, { ...draft, photos: [join(dir, "..", PRIVATE)] })],
+    [
+      "a link to a file outside, listed",
+      (dir) => {
+        symlinkSync(join(dir, "..", PRIVATE), join(dir, "photos", "3.jpg"));
+        writeAnnonce(dir, { ...draft, photos: ["3.jpg"] });
+      },
+    ],
+    [
+      "a link to a file outside, picked up by an empty list",
+      (dir) => {
+        symlinkSync(join(dir, "..", PRIVATE), join(dir, "photos", "3.jpg"));
+        writeAnnonce(dir, { ...draft, photos: [] });
+      },
+    ],
+    [
+      "photos/ itself linking outside",
+      (dir) => {
+        mkdirSync(join(dir, "..", "album"));
+        renameSync(join(dir, "..", PRIVATE), join(dir, "..", "album", "1.jpg"));
+        rmSync(join(dir, "photos"), { recursive: true });
+        symlinkSync(join(dir, "..", "album"), join(dir, "photos"));
+        writeAnnonce(dir, { ...draft, photos: ["1.jpg"] });
+      },
+    ],
+  ];
+  for (const [name, arrange] of cases) {
+    it(`refuses ${name}, before any browser opens`, async () => {
+      const { dir, root } = withPrivateFile();
+      arrange(dir);
+      const connect = vi.fn(async () => liveSite().cdp as never);
+      await expect(runPublish(root, "ad", { yes: true, timeoutSubmitMs: 10 }, { connect })).rejects.toThrow(/photo/);
+      expect(connect).not.toHaveBeenCalled();
+    });
+  }
+
+  it("checks again when the files are handed to the page", async () => {
+    const { dir, root } = withPrivateFile();
+    const { cdp, state } = liveSite();
+    const connect = async () => {
+      // Swapped after the first check, while the browser starts.
+      rmSync(join(dir, "photos", "1.jpg"));
+      symlinkSync(join(root, PRIVATE), join(dir, "photos", "1.jpg"));
+      return cdp as never;
+    };
+    await expect(runPublish(root, "ad", { yes: true, timeoutSubmitMs: 10 }, { connect })).rejects.toThrow(/outside the listing folder/);
+    expect(cdp.uploaded).toEqual([]);
+    expect(state.submitted).toBe(false);
+  });
+
+  it("accepts a link that stays inside the listing folder", async () => {
+    const { dir, root } = setupDraft();
+    renameSync(join(dir, "photos", "1.jpg"), join(dir, "original.jpg"));
+    symlinkSync(join("..", "original.jpg"), join(dir, "photos", "1.jpg"));
+    const { cdp } = liveSite();
+    await runPublish(root, "ad", { diagnostic: true }, { connect: async () => cdp as never });
+    expect(cdp.uploaded).toHaveLength(2);
+  });
+});
+
+describe("the price on the form", () => {
+  /** The live wizard, with a price field that rewrites what is typed. */
+  function priceField(rewrite: (typed: string) => string) {
+    const site = liveSite({ publishedUrl: "https://www.leboncoin.fr/ad/x/3138258318" });
+    const load = site.cdp.load.bind(site.cdp);
+    site.cdp.load = (html: string) => {
+      load(html);
+      site.cdp.document.querySelector('[name="price_cents"]')?.addEventListener("input", (e) => {
+        const el = e.target as HTMLInputElement;
+        el.value = rewrite(el.value);
+      });
+    };
+    return site;
+  }
+
+  it("--yes refuses to submit another amount than annonce.md's", async () => {
+    const { root } = setupDraft({ price: 259000 });
+    const { cdp, state } = priceField((v) => v.slice(0, 3));
+    const res = await runPublish(root, "ad", { yes: true, timeoutSubmitMs: 10 }, { connect: async () => cdp as never });
+    expect(res).toMatchObject({ ok: false, reason: "form-error", error: expect.stringContaining("259000") });
+    expect(state.submitted).toBe(false);
+  });
+
+  it("takes « 259 000 € » as the amount it typed", async () => {
+    const { root } = setupDraft({ price: 259000 });
+    const { cdp, state } = priceField((v) => `${v.replace(/\D/g, "").replace(/(?<=\d)(?=(\d{3})+$)/g, "\u202f")}\u00a0€`);
+    await runPublish(root, "ad", { yes: true, timeoutSubmitMs: 5_000 }, { connect: async () => cdp as never });
+    expect(state.submitted).toBe(true);
+  });
+});
+
+describe("the published ad is ours, or it is not recorded", () => {
+  /** After the submission, the tab shows `html` at `url`. */
+  function landsOn(url: string, html: string) {
+    const { cdp, state } = liveSite({ publishedUrl: url });
+    const load = cdp.load.bind(cdp);
+    cdp.load = (page: string) => load(page.includes("Votre annonce est en ligne") ? html : page);
+    return { cdp, state };
+  }
+  const CONFIRMATION = "https://www.leboncoin.fr/deposer-une-annonce/confirmation";
+
+  it("another person's ad page is not a proof", async () => {
+    const { dir, root } = setupDraft();
+    const { cdp } = landsOn("https://www.leboncoin.fr/ad/velos/7654321", "<html><body><h1>Vélo de course</h1></body></html>");
+    const res = await runPublish(root, "ad", { yes: true, timeoutSubmitMs: 20 }, { connect: async () => cdp as never });
+    expect(res.reason).toBe("not-published");
+    expect(parseAnnonce(dir).status).toBe("draft");
+  });
+
+  it("on the confirmation page, takes the link that carries our title, not the first one", async () => {
+    const { dir, root } = setupDraft();
+    const { cdp } = landsOn(
+      CONFIRMATION,
+      `<html><body><h1>Merci !</h1><ul><li><a href="/ad/velos/7654321">Vélo de course</a></li><li><a href="/ad/ordinateurs/3138258318">${draft.title}</a></li></ul></body></html>`,
+    );
+    const res = await runPublish(root, "ad", { yes: true, timeoutSubmitMs: 5_000 }, { connect: async () => cdp as never });
+    expect(res).toMatchObject({ ok: true, leboncoin_id: "3138258318" });
+    expect(parseAnnonce(dir).leboncoin_id).toBe("3138258318");
+  });
+
+  it("records no id when the confirmation page only links other ads", async () => {
+    const { dir, root } = setupDraft();
+    const { cdp } = landsOn(CONFIRMATION, '<html><body><h1>Merci !</h1><a href="/ad/velos/7654321">Vélo de course</a></body></html>');
+    const res = await runPublish(root, "ad", { yes: true, timeoutSubmitMs: 5_000 }, { connect: async () => cdp as never });
+    expect(res.ok).toBe(true);
+    expect(parseAnnonce(dir)).toMatchObject({ status: "published", leboncoin_id: undefined, leboncoin_url: undefined });
+  });
 });

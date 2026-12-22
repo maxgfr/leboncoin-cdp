@@ -174,6 +174,23 @@ describe("runEdit", () => {
     expect(parseAnnonce(dir).status).toBe("published"); // edit keeps it published
   });
 
+  it("does not save when the form did not take the price", async () => {
+    const { root } = setup();
+    const { cdp, state } = editSite();
+    const load = cdp.load.bind(cdp);
+    cdp.load = (html: string) => {
+      load(html);
+      // A field that cuts what it is given, as a type mismatch would.
+      cdp.document.querySelector('[name="price_cents"]')?.addEventListener("input", (e) => {
+        const el = e.target as HTMLInputElement;
+        if (el.value.length > 2) el.value = el.value.slice(0, 2);
+      });
+    };
+    const res = await runEdit(root, "ad", { yes: true }, { connect: async () => cdp as never });
+    expect(res).toMatchObject({ ok: false, reason: "action-failed" });
+    expect(state.saved).toBe(false);
+  });
+
   it("semi-auto edit prefills but never saves", async () => {
     const { root } = setup();
     const { cdp, state } = editSite();
@@ -216,7 +233,7 @@ describe("« Mes annonces » (live labels, 2026-11) — unit only: no ad was ava
         return undefined;
       },
     });
-    expect(await clickManageControl(cdp as never, "123", MANAGE.deactivateButton)).toBe(true);
+    expect(await clickManageControl(cdp as never, { id: "123", title: "Annonce 123" }, MANAGE.deactivateButton)).not.toBeNull();
     expect(cdp.clicks).toEqual(["Expirées", "Pause"]);
     expect(page).toBe("paused:/ad/informatique/123");
   });
@@ -225,7 +242,7 @@ describe("« Mes annonces » (live labels, 2026-11) — unit only: no ad was ava
     const cdp = new DomCDP(
       `<html><body><ul><li><a href="/ad/x/123">Annonce</a><button type="button" aria-label="Sélectionner toutes les annonces">Tout</button></li></ul></body></html>`,
     );
-    expect(await clickInAdCard(cdp as never, "123", { textCandidates: ["Sélectionner toutes les annonces"], css: [] })).toBe(false);
+    expect(await clickInAdCard(cdp as never, { id: "123", title: "Annonce" }, { textCandidates: ["Sélectionner toutes les annonces"], css: [] })).toBe(false);
     expect(cdp.clicks).toEqual([]);
   });
 });

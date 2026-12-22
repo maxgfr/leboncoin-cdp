@@ -9,6 +9,10 @@ node scripts/leboncoin.mjs <command> [options]
 Global options (any command): `--annonces-dir <dir>` (default `./annonces`),
 `--json` (machine-readable stdout), `-h`/`--help`, `-v`/`--version`.
 
+A flag the command does not support, an extra argument, a value that is not what the flag takes
+(`--port abc`) or two flags that contradict each other (`scrape --search-only --with-details`)
+stop the command with exit 1 **before it does anything**.
+
 Browser options (every live command): `--browser <chrome|brave|chromium|opera>` and
 `--chrome-path <bin>` pick the browser whose session is used — **remembered** in
 `~/.lbc-scraper/browser` for later runs (also `$LBC_BROWSER`, `$CHROME_PATH`). Each browser
@@ -58,10 +62,12 @@ login-state screenshot (`~/.lbc-scraper/auth-state.png` by default) to Read.
 Scaffold `annonces/<slug>/annonce.md` (draft) + `photos/`.
 - `--title "<t>"`, `--category "<c>"` — prefill those fields.
 - `--notes "<texte libre>"` — seed the description body with the user's rough notes (else a placeholder).
-- `--price <n>`, `--zipcode <cp>`, `--condition "<c>"` — prefill structured fields.
+- `--price <n>`, `--zipcode <cp>`, `--condition "<c>"` — prefill structured fields. A price is
+  read whole (`650`, `"259 000"`, `"259 000 €"`, `"1.250,50"`) or refused (`259k`).
 - `--address "<number street, zip city>"` — the full street address the deposit form asks for
   (private, never shown on the ad). Only what the user gave; never invent it.
-- `--attributes "brand=Apple,model=MacBook Air M1"` — comma-separated `k=v` pairs into `attributes`.
+- `--attributes "brand=Apple,model=MacBook Air M1"` — comma-separated `k=v` pairs into `attributes`
+  (anything else is refused; a value holding a comma goes in `annonce.md`).
 - `--force` — overwrite an existing annonce.md.
 - Exit 0 on success; 1 if it already exists (without `--force`) or the slug is invalid.
 
@@ -72,8 +78,11 @@ Scrape similar live listings into the folder for grounding.
 - `--max-pages <n>` — pages to scrape (default 1).
 - `--with-details` / `-d` — also fetch each ad's detail page.
 - `--browser <brave|chrome|opera|chromium>` / `-b`, `--chrome-path <p>`, `--port <n>` / `-p`,
-  `--copy-profile`. No login needed.
-- Writes `comparables.json` and `comparables.md`. `--json` prints `{count,jsonPath,mdPath}`.
+  `--copy-profile`, `--reset-profile`. No login needed.
+- Writes `comparables.json` and `comparables.md`. `--json` prints
+  `{count,jsonPath,mdPath,complete,failed[]}`. An ad whose details could not be read keeps its
+  search data.
+- Exit 2 when a page or an ad could not be read (`complete: false`; both files hold what was read).
 
 ### `comparables <slug> --own-browser` / `--import <file.json>`  *(pure, no browser launched)*
 The same grounding, done in the user's own browser (e.g. with Claude in Chrome).
@@ -95,7 +104,8 @@ The same grounding, done in the user's own browser (e.g. with Claude in Chrome).
 
 ## `validate <slug>`
 Structural gate (pure, no CDP). Checks: title (≥5), category, price (>0), zipcode
-(`\d{5}`), ≥1 photo in `photos/`, listed photos exist, non-placeholder description
+(`\d{5}`), ≥1 photo in `photos/`, every photo to upload is a readable file that stays inside the
+listing folder once its links are followed, non-placeholder description
 (≥20 chars), `status: draft`. Warns (never fails) on a long title/description, too many
 photos, and a missing `address` (the deposit form needs a full street address: ask the user).
 Descriptions with `[À COMPLÉTER]`, `[TODO]` or `[TBD]`, including annotated markers, fail
@@ -131,12 +141,20 @@ content, never clicked past). Writes `annonces/<slug>/`: `publish-preview.png` (
   `30-confirmation.png`. The confirmation shot is captured whenever screenshots are on.
 - `--no-screenshot` — skip all captures.
 - `--yes` — submit, **only** when the wizard stopped on the recognised final step (else
-  `reason: "form-error"`); still pauses for a captcha; detects a form error.
+  `reason: "form-error"`) and the form shows the price of `annonce.md`; still pauses for a
+  captcha; detects a form error.
   Real estate also requires a ready form, no missing values and a fresh check of the
   « Vos coordonnées » heading and « En validant la diffusion de mon annonce… » footer.
-- `--dry-run` — fill only, print the report, submit nothing.
+- `--dry-run` — check the annonce, the photos and the session, read the form's first step and
+  print what would be filled: no click, nothing typed or uploaded, no file written. The next steps
+  need clicks: `--diagnostic` walks them.
 - `--timeout-submit <ms>` — max wait for the published ad to appear (default 900000 = 15 min).
-- On success: writes `leboncoin_id`/`leboncoin_url`/`published_at`, `status: published`.
+- **Legal exemption**: when the form holds « Non soumis au DPE » (Leboncoin prefills it) and
+  `annonce.md` does not say so, the wizard stops there (`wizard.stop: "stuck"`), on `publish` and
+  on `edit`. The same goes for a DPE or GES grade that differs from `annonce.md`.
+- On success: writes `leboncoin_id`/`leboncoin_url`/`published_at`, `status: published`. Success is
+  the page of a new ad that carries our title (or says « votre annonce est en ligne »), or the
+  confirmation page. When that page does not say which ad is ours, no id is written: run `record`.
 - The result carries `missing[]` (blocking: required fields empty in the annonce, unresolved on
   the form, or where the wizard stopped) and `report.warnings[]` (non-blocking: guessed
   category, attributes with no matching field). In non-JSON mode the CLI prints
@@ -160,16 +178,21 @@ Navigate to the published ad (by stored `leboncoin_id`/`leboncoin_url`), find «
 (ad page → « … » menu → the ad's card on « mes annonces »), confirm, and set `status: deleted`
 **only with proof** (a deletion message, or the ad page reloaded and gone); otherwise
 `reason: "unconfirmed"`, status unchanged, `delete-unconfirmed.png` saved.
-- Prompts `y/N` unless `--yes`. Now pre-flights the login check (returns `login-required` instead
-  of silently failing to find the delete control).
-- Exit 0 deleted; 2 if aborted / login-required / control-not-found / unconfirmed; 1 on a fatal error.
+- The control, the dialog and the proof must belong to the ad (its `leboncoin_id` in the page URL or
+  in its card's link). A dialog that names or links another ad is not confirmed; two equally
+  plausible controls mean no click.
+- Prompts `y/N` unless `--yes`. Pre-flights the login check (`login-required`).
+- `--dry-run` — find the control and stop: no question, no click, no file (`reason: "dry-run"`,
+  `place` = where it was found).
+- Exit 0 deleted / dry-run; 2 if aborted / login-required / control-not-found / unconfirmed; 1 on a fatal error.
 
 ## `edit` / `renew` / `mark-sold` / `deactivate` / `reactivate` `<slug>`  *(advanced, CDP, write)*
 Manage an existing ad. All pre-flight the login check; all confirm `y/N` unless `--yes`.
 Controls are found on the ad page, in its « … » menu, then in its card on « mes annonces »;
 `mark-sold` / `deactivate` / `reactivate` change the local status **only with proof** (a
 confirmation sentence, or the opposite control appearing), else `unconfirmed` +
-`manage-unconfirmed.png`.
+`manage-unconfirmed.png`. Clicks and proofs are tied to the ad as in `delete`, and `--dry-run`
+works the same way.
 - `edit` — re-open the ad's modify form and fill it with the same wizard as `publish` (photos are
   not re-uploaded), save `edit-preview.png`; semi-auto (review + click « Enregistrer » yourself,
   or `--yes` to submit). `--no-screenshot` to skip. Status unchanged. From `published`/`paused`.
@@ -177,7 +200,7 @@ confirmation sentence, or the opposite control appearing), else `unconfirmed` +
 - `mark-sold` — → `status: sold` + `sold_at`. From `published`/`paused`.
 - `deactivate` — pause → `status: paused` + `paused_at`. From `published`.
 - `reactivate` — back online → `status: published`. From `paused`.
-- Exit 0 on success; 2 if `aborted` / `login-required` / `action-failed` / `unconfirmed`; 1 (throws) on a wrong
+- Exit 0 on success / dry-run; 2 if `aborted` / `login-required` / `action-failed` / `unconfirmed`; 1 (throws) on a wrong
   starting status or a never-published ad.
 
 ## `cu-sheet <slug> [--action <a>]`  *(pure, no CDP)*
@@ -235,7 +258,7 @@ target. Drives nothing else; disconnects and **leaves the window open**. Prints 
 - Takes the browser options (`--browser`, `--chrome-path`, `--port`, `--reset-profile`,
   `--copy-profile`). `--json` prints `{ url, port, endpoint, devBrowser: { available, command } }`.
 
-## `record <slug> --url <ad url>`  *(pure, no CDP)*
+## `record <slug> --url '<ad url>'`  *(pure, no CDP)*
 Write back an action done by computer use: `leboncoin_url`, `leboncoin_id` (parsed from
 `https://www.leboncoin.fr/ad/<category>/<id>` or `…/<id>.htm`, the same patterns `publish`
 uses), `status` and its timestamp (`published_at` only when it becomes `published` and is not
@@ -243,7 +266,9 @@ set yet; `sold_at` / `paused_at` / `deleted_at` likewise; `paused_at` is cleared
 ad goes back to `published`). Removes `handoff.json`.
 - `--status <published|sold|paused|deleted|renewed>` (default `published`). `renewed` (after a
   bump) keeps `status: published` and stamps `renewed_at`.
-- Exit 0; 1 if `--url` is missing or not a leboncoin.fr ad URL, or on an unknown `--status`.
+- Exit 0; 1 if `--url` is missing or not a leboncoin.fr ad URL, on an unknown `--status`, or when
+  the URL is another ad than the annonce's `leboncoin_id` (only a new publication of a draft,
+  deleted or sold annonce takes a new id).
 
 ## `list` (alias `status`)
 List local annonces with status, price and title.
@@ -259,6 +284,9 @@ Preserves the original flags: `--query`/`-q`, `--output`/`-o`, `--config`/`-c`,
 `__NEXT_DATA__`, else inline JSON, else the JSON the page downloads, else the `/ad/` links;
 pagination uses the `/_next/data` route and falls back to real `&page=N` navigation.
 `--save-raw` also writes the raw first-page payload (`raw_<name>.json`).
+- `--json` prints `{complete,results,details,failed[],failedPath?}`.
+- Exit 2 when a result page or an ad could not be read: the files hold what was read, and
+  `failed_<name>.json` lists the rest (`[{url,error}]`).
 
 > Note: the old top-level invocation `pnpm start -- --query …` is now
 > `node scripts/leboncoin.mjs scrape --query …` (a breaking change in 3.0).

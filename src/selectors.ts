@@ -161,7 +161,19 @@ export const DEPOSIT = {
   publishedUrlPattern: [/\/ad\/[^/]+\/(\d{4,})/, /\/(\d{6,})\.htm/, /[?&]listing_id=(\d+)/],
 
   /** Reaching one of these means the deposit succeeded (id may need a follow-up). */
-  confirmedUrlPattern: [/\/deposer-une-annonce\/(confirmation|merci|success)/i, /\/ad\//],
+  confirmedUrlPattern: [/\/deposer-une-annonce\/(confirmation|merci|success)/i],
+
+  /** What the site says once OUR ad is in (« votre annonce », never a sentence another ad's page could show). */
+  publishedMarkers: [
+    "votre annonce est en ligne",
+    "votre annonce est publiée",
+    "votre annonce a été publiée",
+    "votre annonce a bien été publiée",
+    "votre annonce a été déposée",
+    "votre annonce a bien été déposée",
+    "votre annonce a bien été enregistrée",
+    "votre annonce est en cours de validation",
+  ],
 };
 
 /**

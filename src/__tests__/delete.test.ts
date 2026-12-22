@@ -103,6 +103,8 @@ describe("runDelete", () => {
     const cdp = site({ start: adPage({ controls: ["Modifier"] }), listing: myAdsPage("123", ["Modifier", "Supprimer"]) });
     const res = await runDelete(root, "ad", { yes: true }, { connect: async () => cdp as never });
     expect(res.ok).toBe(true);
+    // The other ad's « Supprimer » comes first on the page: only the clicked card's link tells them apart.
+    expect(cdp.clickedCards).toEqual(["/ad/informatique/123", null]);
     expect(parseAnnonce(dir).status).toBe("deleted");
   });
 

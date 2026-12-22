@@ -29,6 +29,8 @@ export class DomCDP {
   dom!: JSDOM;
   calls: { method: string; params: Record<string, unknown> }[] = [];
   clicks: string[] = [];
+  /** For each click, the ad link of the card it landed in (null outside any card). */
+  clickedCards: (string | null)[] = [];
   uploaded: string[] = [];
   url: string;
 
@@ -68,6 +70,7 @@ export class DomCDP {
         const el = ev.target as Element;
         const label = (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim();
         this.clicks.push(label);
+        this.clickedCards.push(el.closest("li")?.querySelector('a[href*="/ad/"]')?.getAttribute("href") ?? null);
         // React-ish combobox: choosing an option fills the input that controls the listbox.
         const opt = el.closest('[role="option"]');
         const lb = opt?.closest('[role="listbox"]');

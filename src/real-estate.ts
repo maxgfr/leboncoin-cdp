@@ -1,4 +1,7 @@
 import type { FieldDescriptor, FormMap } from "./form-introspect";
+import type { CDPClient } from "./cdp";
+import { NORM_JS } from "./deposit-form";
+import { shownText } from "./field-match";
 import { normalizeText } from "./normalize";
 
 export const REAL_ESTATE_CATEGORIES = ["Ventes immobilières", "Locations", "Colocations"] as const;
@@ -93,6 +96,90 @@ export function estateAttributes(attrs: Record<string, string>, kind: "sale" | "
     for (const key of Object.keys(values)) if (isDpe(key)) delete values[key];
   }
   return { values, invalid };
+}
+
+/** « Non soumis au DPE », « Exempté », « Mon bien n'est pas soumis au DPE »: a legal statement, only ever the owner's. */
+const EXEMPTION = /\b(?:non|pas) soumise?s?\b|\bexempt(?:e|s|es|ion|ions)?\b|\bdispensee?s?\b/;
+
+export function isExemption(text?: string | null): boolean {
+  return EXEMPTION.test(normalizeText(text));
+}
+
+/** Did the owner write the exemption in annonce.md? Pending or contradictory diagnostics are not a choice. */
+export function exemptionChosen(attrs: Record<string, string> = {}): boolean {
+  const { values, invalid } = estateAttributes(attrs, "sale");
+  if (invalid) return false;
+  return Object.entries(values).some(([key, value]) =>
+    isDpe(key) ? value === R.noDpe : isExemption(key) ? /^(true|1|oui|yes|on)$/i.test(value) : isExemption(value),
+  );
+}
+
+/**
+ * The exemptions the page currently holds, whatever the control: a select's shown
+ * option, a combobox, a ticked radio / checkbox / switch, a pressed button, a hidden
+ * field. Free text (title, description) is not a statement of the form.
+ */
+export async function shownExemptions(cdp: CDPClient): Promise<string[]> {
+  const found = await cdp
+    .evaluate<string[]>(
+      `(() => {
+        /* legal-exemption */
+        const norm = ${NORM_JS};
+        const RE = ${EXEMPTION};
+        const text = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\\s+/g, ' ').trim();
+        const on = (e) => e.checked === true || ['aria-checked', 'aria-selected', 'aria-pressed'].some((a) => e.getAttribute(a) === 'true') || /^(checked|on|active)$/.test(e.getAttribute('data-state') || '');
+        const nameOf = (e) => [
+          e.getAttribute('aria-label') || '',
+          (e.getAttribute('aria-labelledby') || '').split(/\\s+/).map((id) => text(document.getElementById(id))).join(' '),
+          Array.from(e.labels || []).map(text).join(' '),
+          text(e), text(e.closest('label')), String(e.value || ''),
+        ];
+        const out = [];
+        const add = (t) => { if (t && out.indexOf(t) < 0) out.push(t.slice(0, 120)); };
+        // A value counts when it IS the exemption, so a title that mentions it is not one.
+        const whole = (t) => { const n = norm(t); return RE.test(n) && n.search(RE) <= 20 && n.length <= 60; };
+        for (const e of document.querySelectorAll('select')) { const o = e.selectedOptions && e.selectedOptions[0]; if (o && RE.test(norm(text(o) || o.value))) add(text(o) || o.value); }
+        for (const e of document.querySelectorAll('input')) {
+          const t = (e.type || '').toLowerCase();
+          if (t === 'checkbox' || t === 'radio' || t === 'file' || t === 'submit' || t === 'button') continue;
+          const free = t !== 'hidden' && e.getAttribute('role') !== 'combobox' && !e.getAttribute('aria-controls') && !e.readOnly;
+          if (!free && whole(e.value)) add(e.value);
+          else if (free && /\\b(dpe|ges|classe energie|energie)\\b/.test(norm(nameOf(e).slice(0, 3).join(' ') + ' ' + e.name)) && whole(e.value)) add(e.value);
+        }
+        for (const e of document.querySelectorAll('button[role="combobox"], [role="combobox"]:not(input), button[aria-haspopup]')) if (whole(text(e))) add(text(e));
+        for (const e of document.querySelectorAll('input[type="checkbox"], input[type="radio"], [aria-checked], [aria-selected], [aria-pressed], [data-state]')) {
+          if (!on(e)) continue;
+          const t = nameOf(e).find((x) => whole(x));
+          if (t) add(t);
+        }
+        return out;
+      })()`,
+      false,
+    )
+    .catch(() => ["(the form could not be read)"]);
+  return Array.isArray(found) ? found : [];
+}
+
+export const exemptionError = (shown: string): string =>
+  `the form says « ${shown} » and annonce.md does not: this legal exemption is the owner's to choose. Ask, then either set « ${R.energy}: ${R.noDpe} » under attributes: or enter the real grades`;
+
+/** The exemption the form holds that the owner never chose, or null. Never cleared for them: they decide. */
+export async function unchosenExemption(cdp: CDPClient, attrs: Record<string, string> | undefined): Promise<string | null> {
+  if (exemptionChosen(attrs)) return null;
+  return (await shownExemptions(cdp))[0] ?? null;
+}
+
+/** A DPE / GES grade on the form that is not the one in annonce.md (absent there = nobody chose it, except on an ad already online). */
+export function gradeMismatch(map: FormMap, values: Record<string, string>, edit: boolean): string | null {
+  for (const f of map.fields) {
+    const kind = [f.label, f.name, f.rhfName, ...(f.altLabels ?? [])].map((s) => estateField(s ?? "")).find((k) => k === "energy" || k === "ges");
+    const shown = shownText(f).trim();
+    if (!kind || !shown || f.type === "checkbox" || f.type === "switch") continue;
+    const wanted = Object.entries(values).find(([k]) => estateField(k) === kind)?.[1];
+    if (wanted ? normalizeText(wanted) === normalizeText(shown) : edit) continue;
+    return `« ${f.label || kind} » shows « ${shown} » but annonce.md says ${wanted ? `« ${wanted} »` : "nothing about it"}: ask the user, then correct annonce.md or the form`;
+  }
+  return null;
 }
 
 export function isContactField(f: FieldDescriptor): boolean {

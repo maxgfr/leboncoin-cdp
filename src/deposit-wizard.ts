@@ -26,9 +26,32 @@
 import { isOnCaptcha, waitForCaptchaResolution } from "./captcha";
 import type { CDPClient } from "./cdp";
 import { clickButton, countElements, currentUrl, fillField, hasButton, pageHasText, uploadPhotos } from "./deposit-form";
-import { ADDRESS_MIN_OVERLAP, type MatchVia, isFieldFilled, matchFields, pickCategoryCard, pickOption, valueAlreadySet, normalizeText } from "./field-match";
+import {
+  ADDRESS_MIN_OVERLAP,
+  type MatchVia,
+  isFieldFilled,
+  matchFields,
+  pickCategoryCard,
+  pickOption,
+  shownText,
+  valueAlreadySet,
+  normalizeText,
+} from "./field-match";
 import { type FieldDescriptor, type FormMap, introspectForm } from "./form-introspect";
-import { ambiguousRent, estateAttributes, estateStep, ESTATE_FOOTER, isDpe, isRealEstateCategory, realEstateKind, RENT_QUESTION } from "./real-estate";
+import { parsePrice } from "./price";
+import {
+  ambiguousRent,
+  ESTATE_FOOTER,
+  estateAttributes,
+  estateStep,
+  exemptionError,
+  gradeMismatch,
+  isDpe,
+  isRealEstateCategory,
+  realEstateKind,
+  RENT_QUESTION,
+  unchosenExemption,
+} from "./real-estate";
 import { logger } from "./logger";
 import { readFormError } from "./readiness";
 import type { ShotLog } from "./screenshot";
@@ -41,6 +64,8 @@ export interface WizardOptions {
   edit?: boolean;
   /** Absolute photo paths to upload when a file input appears ([] = never upload, e.g. edit). */
   photos: string[];
+  /** Called right before the files are handed to the page; throws when one of them may no longer be uploaded. */
+  checkPhotos?: () => void;
   maxSteps?: number;
   shotLog?: ShotLog;
   /** Visible text that marks the last step (default DEPOSIT.finalStepMarkers). */
@@ -266,7 +291,9 @@ function exactOption(target: string): boolean {
 /** Does the control show the annonce value? An address counts when it is the picked suggestion for it. */
 function holds(f: FieldDescriptor, target: string, value: string): boolean {
   if (target === "location") return !!String(f.value ?? "").trim() && pickOption([f.value], value, { minOverlap: ADDRESS_MIN_OVERLAP }) === 0;
-  if (exactOption(target)) return normalizeText(f.value) === normalizeText(value);
+  if (exactOption(target)) return normalizeText(shownText(f)) === normalizeText(value);
+  // « 259 000 € » typed back by a masked field is the same amount.
+  if (target === "price" && parsePrice(String(f.value ?? "")) === Number(value)) return true;
   return valueAlreadySet(f, value);
 }
 
@@ -462,11 +489,13 @@ export async function runWizard(cdp: CDPClient, a: Annonce, opts: WizardOptions)
 
     // Photos: once, as soon as a file input exists.
     if (opts.photos.length && result.uploadedPhotos === 0 && map.fields.some((f) => f.type === "file")) {
+      opts.checkPhotos?.();
       result.uploadedPhotos = await uploadPhotos(cdp, DEPOSIT.photoFileInput, opts.photos, DEPOSIT.photoThumbnails);
       if (result.uploadedPhotos < opts.photos.length) {
         // Some flows mount the input only after « Ajouter des photos ».
         if (await clickButton(cdp, DEPOSIT.photoAddButton)) {
           await delay(800);
+          opts.checkPhotos?.();
           result.uploadedPhotos = Math.max(result.uploadedPhotos, await uploadPhotos(cdp, DEPOSIT.photoFileInput, opts.photos, DEPOSIT.photoThumbnails));
         }
       }
@@ -533,6 +562,16 @@ export async function runWizard(cdp: CDPClient, a: Annonce, opts: WizardOptions)
       result.steps.push({ index, title: filledMap.step?.title ?? "", url, fills: st.fills, unresolvedRequired, final: false, formMap: filledMap });
       result.stop = "stuck";
       result.error = "DPE is pending but the form already contains a rating. Ask the user to clear or verify it.";
+      break;
+    }
+    // A legal statement is the owner's: one Leboncoin prefilled stops the wizard, here and before any « Continuer ».
+    const exemption = await unchosenExemption(cdp, a.attributes);
+    const legal = exemption ? exemptionError(exemption) : estate ? gradeMismatch(filledMap, estate.values, !!opts.edit) : null;
+    if (legal) {
+      result.steps.push({ index, title: filledMap.step?.title ?? "", url, fills: st.fills, unresolvedRequired, final: false, formMap: filledMap });
+      await opts.shotLog?.shot(cdp, `step-${String(index).padStart(2, "0")}`);
+      result.stop = "stuck";
+      result.error = legal;
       break;
     }
     const final = finalAtEntry || (await isOnFinalStep(cdp, finalOpts, filledMap));

@@ -218,7 +218,7 @@ describe("main dispatch (computer use)", () => {
     expect(r.exitCode).toBe(0);
     const sheet = JSON.parse(r.out);
     expect(sheet).toMatchObject({ action: "delete", start_url: "https://www.leboncoin.fr/compte/part/mes-annonces" });
-    expect(sheet.record).toBe("leboncoin record ex --url <ad url> --status deleted");
+    expect(sheet.record).toBe("leboncoin record ex --url '<ad url>' --status deleted");
     expect(readFileSync(join(root, "ex", "computer-use.md"), "utf8")).toContain("Computer-use playbook — delete — ex");
     const bad = await runMain(["cu-sheet", "ex", "--annonces-dir", root, "--action", "boost"]);
     expect(bad.exitCode).toBe(1);

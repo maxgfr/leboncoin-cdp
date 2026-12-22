@@ -18,12 +18,23 @@ import path from "node:path";
 import { ensureLoggedIn } from "./auth";
 import { isOnCaptcha, waitForCaptchaResolution } from "./captcha";
 import type { CDPClient } from "./cdp";
-import { clickButton, clickButtonOrMenu, hasButton } from "./deposit-form";
+import { type AdTarget, pageMayBeTarget } from "./ad-scope";
+import { clickButton, hasButton } from "./deposit-form";
 import { promptYesNo } from "./confirm";
 import { logger } from "./logger";
-import { type OutcomeProof, clickManageControl, confirmIfAsked, proveOutcome } from "./manage-actions";
+import {
+  type ControlPlace,
+  type OutcomeProof,
+  clickManageControl,
+  confirmIfAsked,
+  describePlace,
+  findManageControl,
+  proveOutcome,
+  targetOf,
+} from "./manage-actions";
 import { parseAnnonce, writeAnnonce } from "./markdown";
 import { fillForm } from "./publish";
+import { readFormError } from "./readiness";
 import { captureScreenshot } from "./screenshot";
 import { type ButtonSelector, DEPOSIT, MANAGE } from "./selectors";
 import type { Annonce, AnnonceStatus } from "./types";
@@ -34,6 +45,8 @@ const TOS_REMINDER = "Reminder: automating a real account may breach Leboncoin's
 
 export interface ManageOptions {
   yes?: boolean;
+  /** Find the control and stop: no click, no field filled, no file written, no question asked. */
+  dryRun?: boolean;
   /** edit only: capture an edit-preview screenshot (default true). */
   screenshot?: boolean;
 }
@@ -46,7 +59,9 @@ export interface ManageDeps {
 export interface ManageResult {
   ok: boolean;
   /** `unconfirmed`: the control was clicked but the site showed no proof — local status unchanged. */
-  reason?: "aborted" | "login-required" | "action-failed" | "unconfirmed";
+  reason?: "aborted" | "login-required" | "action-failed" | "unconfirmed" | "dry-run";
+  /** dry-run: where the control was found. */
+  place?: ControlPlace;
   /** How the outcome was proven (confirmation-text / control-flipped / ad-page-gone). */
   proof?: string;
   previewPng?: string;
@@ -65,24 +80,28 @@ interface ActionConfig {
   allow: AnnonceStatus[];
   /** Confirmation question (omit to skip the prompt — e.g. semi-auto edit). */
   confirm?: (a: Annonce) => string;
+  /** The control this action clicks first (what --dry-run looks for). */
+  button: ButtonSelector;
 }
 
-/** Shared preamble: parse, status guard, confirm, connect, captcha, auth → stage. */
+/** Shared preamble: parse, status guard, confirm, connect, captcha, auth → stage (a dry run ends here). */
 async function withAd(
   annoncesDir: string,
   slug: string,
   opts: ManageOptions,
   deps: Partial<ManageDeps>,
   cfg: ActionConfig,
-  stage: (cdp: CDPClient, a: Annonce, dir: string) => Promise<ManageResult>,
+  stage: (cdp: CDPClient, a: Annonce, dir: string, ad: AdTarget) => Promise<ManageResult>,
 ): Promise<ManageResult> {
   const dir = path.join(annoncesDir, slug);
   const a = parseAnnonce(dir);
   if (!a.leboncoin_id) throw new Error(`annonce "${slug}" has no leboncoin_id — it was never published`);
   if (!cfg.allow.includes(a.status)) throw new Error(`annonce "${slug}" is "${a.status}" — expected ${cfg.allow.join(" or ")}`);
 
+  const ad = targetOf(a);
+
   cfg.validate?.(a);
-  if (cfg.confirm && !opts.yes) {
+  if (cfg.confirm && !opts.yes && !opts.dryRun) {
     const ask = deps.confirm ?? promptYesNo;
     if (!(await ask(cfg.confirm(a)))) {
       logger.info("Aborted — nothing changed.");
@@ -90,7 +109,7 @@ async function withAd(
     }
   }
 
-  logger.warn(TOS_REMINDER);
+  if (!opts.dryRun) logger.warn(TOS_REMINDER);
   const connect = deps.connect ?? defaultConnect;
   const cdp = await connect(a.leboncoin_url || MANAGE.adUrl(a.leboncoin_id));
   try {
@@ -100,7 +119,18 @@ async function withAd(
       logger.error("Not logged in to Leboncoin — run `login`, then retry.");
       return { ok: false, reason: "login-required" };
     }
-    return await stage(cdp, a, dir);
+    if (opts.dryRun) {
+      const place = await findManageControl(cdp, ad, cfg.button);
+      if (!place) {
+        logger.error(`No « ${cfg.button.textCandidates[0]} » control that is certainly this ad's: do it manually in « mes annonces » (${MANAGE.listingUrl}).`);
+        return { ok: false, reason: "action-failed" };
+      }
+      logger.info(
+        `Dry run: would click « ${cfg.button.textCandidates[0]} » on ${describePlace(place)}, for "${a.title}" (${ad.id}). Nothing clicked, nothing written.`,
+      );
+      return { ok: false, reason: "dry-run", place };
+    }
+    return await stage(cdp, a, dir, ad);
   } finally {
     cdp.disconnect();
   }
@@ -114,6 +144,7 @@ async function lifecycle(
   cdp: CDPClient,
   a: Annonce,
   dir: string,
+  ad: AdTarget,
   label: string,
   button: ButtonSelector,
   proof: OutcomeProof,
@@ -121,12 +152,15 @@ async function lifecycle(
 ): Promise<ManageResult> {
   // Never transition local status when the control wasn't found — that would
   // desync local state from a still-published ad.
-  if (!(await clickManageControl(cdp, a.leboncoin_id as string, button))) {
-    logger.error(`${label} control not found — do it manually in « mes annonces » (${MANAGE.listingUrl}).`);
+  const before = await clickManageControl(cdp, ad, button, proof);
+  if (!before) {
+    logger.error(`${label}: no control that is certainly this ad's — do it manually in « mes annonces » (${MANAGE.listingUrl}).`);
     return { ok: false, reason: "action-failed" };
   }
-  await confirmIfAsked(cdp, MANAGE.manageConfirmButton);
-  const how = await proveOutcome(cdp, proof);
+  if ((await confirmIfAsked(cdp, ad, MANAGE.manageConfirmButton, before)) === "refused") {
+    logger.warn(`${label}: a dialog opened, but nothing ties it to this ad: it was not confirmed.`);
+  }
+  const how = await proveOutcome(cdp, ad, { ...proof, control: button }, before);
   if (!how) {
     const png = path.join(dir, "manage-unconfirmed.png");
     const previewPng = (await captureScreenshot(cdp, png)) ? png : undefined;
@@ -145,9 +179,9 @@ export async function runMarkSold(annoncesDir: string, slug: string, opts: Manag
     slug,
     opts,
     deps,
-    { allow: ["published", "paused"], confirm: (a) => `Mark "${a.title}" as sold on Leboncoin? [y/N] ` },
-    (cdp, a, dir) =>
-      lifecycle(cdp, a, dir, "Mark-sold", MANAGE.markSoldButton, { markers: MANAGE.soldMarkers }, (x) => {
+    { allow: ["published", "paused"], button: MANAGE.markSoldButton, confirm: (a) => `Mark "${a.title}" as sold on Leboncoin? [y/N] ` },
+    (cdp, a, dir, ad) =>
+      lifecycle(cdp, a, dir, ad, "Mark-sold", MANAGE.markSoldButton, { markers: MANAGE.soldMarkers }, (x) => {
         x.status = "sold";
         x.sold_at = new Date().toISOString();
       }),
@@ -155,70 +189,119 @@ export async function runMarkSold(annoncesDir: string, slug: string, opts: Manag
 }
 
 export async function runRenew(annoncesDir: string, slug: string, opts: ManageOptions = {}, deps: Partial<ManageDeps> = {}): Promise<ManageResult> {
-  return withAd(annoncesDir, slug, opts, deps, { allow: ["published"], confirm: (a) => `Renew / bump "${a.title}" on Leboncoin? [y/N] ` }, async (cdp, a) => {
-    if (!(await clickManageControl(cdp, a.leboncoin_id as string, MANAGE.renewButton))) {
-      logger.warn("Renew control not found — bump it manually in « mes annonces ».");
-      return { ok: false, reason: "action-failed" };
-    }
-    await confirmIfAsked(cdp, MANAGE.manageConfirmButton);
-    logger.success(`Requested a bump for "${slug}" (status unchanged — a bump may lead to a paid option page: finish or cancel it in the browser).`);
-    return { ok: true };
-  });
+  return withAd(
+    annoncesDir,
+    slug,
+    opts,
+    deps,
+    { allow: ["published"], button: MANAGE.renewButton, confirm: (a) => `Renew / bump "${a.title}" on Leboncoin? [y/N] ` },
+    async (cdp, _a, _dir, ad) => {
+      const before = await clickManageControl(cdp, ad, MANAGE.renewButton);
+      if (!before) {
+        logger.warn("No renew control that is certainly this ad's — bump it manually in « mes annonces ».");
+        return { ok: false, reason: "action-failed" };
+      }
+      if ((await confirmIfAsked(cdp, ad, MANAGE.manageConfirmButton, before)) === "refused") {
+        logger.warn("Renew: a dialog opened, but nothing ties it to this ad: it was not confirmed. Finish or cancel it in the browser.");
+        return { ok: false, reason: "unconfirmed" };
+      }
+      logger.success(`Requested a bump for "${slug}" (status unchanged — a bump may lead to a paid option page: finish or cancel it in the browser).`);
+      return { ok: true };
+    },
+  );
 }
 
 export async function runDeactivate(annoncesDir: string, slug: string, opts: ManageOptions = {}, deps: Partial<ManageDeps> = {}): Promise<ManageResult> {
-  return withAd(annoncesDir, slug, opts, deps, { allow: ["published"], confirm: (a) => `Deactivate (pause) "${a.title}"? [y/N] ` }, (cdp, a, dir) =>
-    lifecycle(cdp, a, dir, "Deactivate", MANAGE.deactivateButton, { markers: MANAGE.pausedMarkers, flippedTo: MANAGE.reactivateButton }, (x) => {
-      x.status = "paused";
-      x.paused_at = new Date().toISOString();
-    }),
+  return withAd(
+    annoncesDir,
+    slug,
+    opts,
+    deps,
+    { allow: ["published"], button: MANAGE.deactivateButton, confirm: (a) => `Deactivate (pause) "${a.title}"? [y/N] ` },
+    (cdp, a, dir, ad) =>
+      lifecycle(cdp, a, dir, ad, "Deactivate", MANAGE.deactivateButton, { markers: MANAGE.pausedMarkers, flippedTo: MANAGE.reactivateButton }, (x) => {
+        x.status = "paused";
+        x.paused_at = new Date().toISOString();
+      }),
   );
 }
 
 export async function runReactivate(annoncesDir: string, slug: string, opts: ManageOptions = {}, deps: Partial<ManageDeps> = {}): Promise<ManageResult> {
-  return withAd(annoncesDir, slug, opts, deps, { allow: ["paused"], confirm: (a) => `Reactivate "${a.title}"? [y/N] ` }, (cdp, a, dir) =>
-    lifecycle(cdp, a, dir, "Reactivate", MANAGE.reactivateButton, { markers: MANAGE.reactivatedMarkers, flippedTo: MANAGE.deactivateButton }, (x) => {
-      x.status = "published";
-      x.paused_at = undefined;
-    }),
+  return withAd(
+    annoncesDir,
+    slug,
+    opts,
+    deps,
+    { allow: ["paused"], button: MANAGE.reactivateButton, confirm: (a) => `Reactivate "${a.title}"? [y/N] ` },
+    (cdp, a, dir, ad) =>
+      lifecycle(cdp, a, dir, ad, "Reactivate", MANAGE.reactivateButton, { markers: MANAGE.reactivatedMarkers, flippedTo: MANAGE.deactivateButton }, (x) => {
+        x.status = "published";
+        x.paused_at = undefined;
+      }),
   );
 }
 
 export async function runEdit(annoncesDir: string, slug: string, opts: ManageOptions = {}, deps: Partial<ManageDeps> = {}): Promise<ManageResult> {
   // No confirm: semi-auto edit prefills the modify form and lets the human save.
-  return withAd(annoncesDir, slug, opts, deps, { allow: ["published", "paused"], validate: requireFinishedDescription }, async (cdp, a, dir) => {
-    // Bail before filling if the modify form never opened — otherwise we'd fill
-    // the (still-showing) ad view page and falsely report success.
-    if (!(await clickButtonOrMenu(cdp, MANAGE.editButton, MANAGE.overflowMenu))) {
-      logger.error("Edit control not found — open the ad and click « Modifier » manually.");
-      return { ok: false, reason: "action-failed" };
-    }
-    await delay(2_000);
-    // Same wizard as publish; photos are NOT re-uploaded (they are already on the ad).
-    const report = await fillForm(cdp, a, [], undefined, { edit: true, finalButtons: [MANAGE.saveButton, DEPOSIT.publishButton] });
-
-    let previewPng: string | undefined;
-    if (opts.screenshot !== false) {
-      const png = path.join(dir, "edit-preview.png");
-      if (await captureScreenshot(cdp, png)) previewPng = png;
-    }
-    if (report.missing.length) logger.warn(`Check before saving: ${report.missing.join(", ")}`);
-    for (const w of report.warnings ?? []) logger.warn(w);
-
-    if (opts.yes) {
-      if (report.wizard?.stop !== "final") {
-        logger.error(`The edit form did not reach its last step (${report.wizard?.stop}) — review it and save yourself.`);
-        return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+  return withAd(
+    annoncesDir,
+    slug,
+    opts,
+    deps,
+    { allow: ["published", "paused"], button: MANAGE.editButton, validate: requireFinishedDescription },
+    async (cdp, a, dir, ad) => {
+      // Bail before filling if the modify form never opened — otherwise we'd fill
+      // the (still-showing) ad view page and falsely report success.
+      if (!(await clickManageControl(cdp, ad, MANAGE.editButton))) {
+        logger.error("No edit control that is certainly this ad's — open the ad and click « Modifier » manually.");
+        return { ok: false, reason: "action-failed" };
       }
-      const save = (await hasButton(cdp, MANAGE.saveButton)) ? MANAGE.saveButton : DEPOSIT.nextButton;
-      if (!(await clickButton(cdp, save))) {
-        logger.error("Save control not found — review the prefilled form and click « Enregistrer » yourself.");
-        return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+      await delay(2_000);
+      if (!(await pageMayBeTarget(cdp, ad))) {
+        logger.error("The page that opened is another ad's — nothing was filled. Open the ad and click « Modifier » manually.");
+        return { ok: false, reason: "action-failed" };
       }
-      logger.success(`Submitted edits for "${slug}".`);
-    } else {
-      logger.warn("Edit form prefilled. Review it and click « Enregistrer » / « Mettre à jour » yourself.");
-    }
-    return { ok: true, previewPng, missing: report.missing };
-  });
+      // Same wizard as publish; photos are NOT re-uploaded (they are already on the ad).
+      const report = await fillForm(cdp, a, [], undefined, { edit: true, finalButtons: [MANAGE.saveButton, DEPOSIT.publishButton] });
+
+      let previewPng: string | undefined;
+      if (opts.screenshot !== false) {
+        const png = path.join(dir, "edit-preview.png");
+        if (await captureScreenshot(cdp, png)) previewPng = png;
+      }
+      if (report.missing.length) logger.warn(`Check before saving: ${report.missing.join(", ")}`);
+      for (const w of report.warnings ?? []) logger.warn(w);
+
+      if (opts.yes) {
+        if (report.wizard?.stop !== "final") {
+          logger.error(`The edit form did not reach its last step (${report.wizard?.stop}) — review it and save yourself.`);
+          return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+        }
+        if (!(await pageMayBeTarget(cdp, ad))) {
+          logger.error("The browser moved to another ad's page — nothing was saved.");
+          return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+        }
+        // An amount the form did not take back whole would put the ad online at another price.
+        if (!report.fields.some((f) => f.field === "price" && f.filled)) {
+          logger.error(`The price (${a.price} €) is not confirmed on the form — nothing was saved.`);
+          return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+        }
+        const save = (await hasButton(cdp, MANAGE.saveButton)) ? MANAGE.saveButton : DEPOSIT.nextButton;
+        if (!(await clickButton(cdp, save))) {
+          logger.error("Save control not found — review the prefilled form and click « Enregistrer » yourself.");
+          return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+        }
+        await delay(1_500);
+        const err = await readFormError(cdp);
+        if (err) {
+          logger.error(`Leboncoin rejected the changes: ${err}`);
+          return { ok: false, reason: "action-failed", previewPng, missing: report.missing };
+        }
+        logger.success(`Submitted edits for "${slug}" (no proof is read back: check the ad page).`);
+      } else {
+        logger.warn("Edit form prefilled. Review it and click « Enregistrer » / « Mettre à jour » yourself.");
+      }
+      return { ok: true, previewPng, missing: report.missing };
+    },
+  );
 }

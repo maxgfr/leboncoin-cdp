@@ -148,7 +148,7 @@ function site(
       if (state.index === 6) {
         state.submitted++;
         self.url = "https://www.leboncoin.fr/ad/ventes_immobilieres/3138258318";
-        return "<p>Annonce publiée</p>";
+        return "<p>Votre annonce est en ligne</p>";
       }
       return pages[++state.index];
     },
@@ -157,7 +157,7 @@ function site(
 }
 
 describe("real-estate CDP deposit", () => {
-  for (const opts of [{ diagnostic: true }, { dryRun: true }, { timeoutSubmitMs: 5 }]) {
+  for (const opts of [{ diagnostic: true }, { timeoutSubmitMs: 5 }]) {
     it(`walks all seven steps without submitting in ${JSON.stringify(opts)}`, async () => {
       const { cdp, state } = site();
       const { root } = setup({ attributes: { ...sale.attributes, "Classe énergie": "DPE en cours" } });
@@ -251,6 +251,73 @@ describe("DPE controls", () => {
     const cdp = new DomCDP(page("Dites-nous en plus", '<select aria-label="Classe énergie"><option>Non soumis au DPE</option></select>'));
     const result = await runWizard(cdp as never, { ...sale, attributes: { DPE: "en cours" } }, { photos: [] });
     expect(result.stop).toBe("stuck");
+    expect(cdp.clicks).toEqual([]);
+  });
+});
+
+describe("a DPE exemption is the owner's choice", () => {
+  const PREFILLED: [string, string][] = [
+    ["select", '<select aria-label="Classe énergie"><option value="0"></option><option value="8" selected>Non soumis au DPE</option></select>'],
+    ["combobox input", '<input role="combobox" aria-label="Classe énergie" value="Non soumis au DPE">'],
+    ["combobox button", '<button type="button" role="combobox" aria-label="Classe énergie">Non soumis au DPE</button>'],
+    [
+      "radio group",
+      '<div role="radiogroup" aria-label="Classe énergie"><button type="button" role="radio" aria-checked="true">Non soumis au DPE</button><button type="button" role="radio" aria-checked="false">B</button></div>',
+    ],
+    ["native radio", '<fieldset><legend>Classe énergie</legend><label><input type="radio" name="dpe" checked> Non soumis au DPE</label></fieldset>'],
+    ["checkbox", '<label><input type="checkbox" checked> Mon bien n’est pas soumis au DPE</label>'],
+    ["hidden field", '<input type="hidden" name="energy_rate" value="Non soumis au DPE">'],
+  ];
+
+  /** The seven-step site, with `controls` on « Dites-nous en plus ». */
+  function prefilled(controls: string) {
+    const s = site();
+    const load = s.cdp.load.bind(s.cdp);
+    s.cdp.load = (html: string) => load(html.includes("Dites-nous en plus") ? page("Dites-nous en plus", controls) : html);
+    return s;
+  }
+
+  for (const [name, controls] of PREFILLED) {
+    it(`--yes never submits one Leboncoin prefilled (${name})`, async () => {
+      const { cdp, state } = prefilled(controls);
+      const { root, dir } = setup();
+      const res = await runPublish(root, "ex", { yes: true, timeoutSubmitMs: 5 }, { connect: async () => cdp as never });
+      expect(state.submitted).toBe(0);
+      expect(state.index).toBe(2);
+      expect(res).toMatchObject({ ok: false, reason: "form-error" });
+      expect(res.report?.wizard?.error).toMatch(/exemption is the owner's to choose/);
+      expect(parseAnnonce(dir).status).toBe("draft");
+    });
+  }
+
+  it("goes through when annonce.md says it", async () => {
+    const { cdp, state } = prefilled(PREFILLED[0]?.[1] as string);
+    const { root } = setup({ attributes: { ...sale.attributes, "Classe énergie": "Non soumis au DPE" } });
+    expect((await runPublish(root, "ex", { yes: true, timeoutSubmitMs: 100 }, { connect: async () => cdp as never })).ok).toBe(true);
+    expect(state.submitted).toBe(1);
+  });
+
+  it("a title that mentions it is not a statement of the form", async () => {
+    const { cdp, state } = site();
+    const { root } = setup({ title: "Garage non soumis au DPE" });
+    await runPublish(root, "ex", { yes: true, timeoutSubmitMs: 5 }, { connect: async () => cdp as never });
+    expect(state.submitted).toBe(1);
+  });
+
+  it("stops on a prefilled grade that is not the owner's either", async () => {
+    const grade = (g: string) => `<select aria-label="Classe énergie"><option></option><option selected>${g}</option></select>`;
+    for (const attributes of [sale.attributes, { ...sale.attributes, DPE: "C" }]) {
+      const { cdp, state } = prefilled(grade("D"));
+      const res = await runPublish(setup({ attributes }).root, "ex", { yes: true, timeoutSubmitMs: 5 }, { connect: async () => cdp as never });
+      expect(state.submitted).toBe(0);
+      expect(res.report?.wizard?.stop).toBe("stuck");
+    }
+  });
+
+  it("also on edit", async () => {
+    const cdp = new DomCDP(page("Modifier", `<input name="subject">${PREFILLED[0]?.[1]}`));
+    const r = await runWizard(cdp as never, sale, { edit: true, photos: [], finalButtons: [{ textCandidates: ["Continuer"], css: [] }] });
+    expect(r.stop).toBe("stuck");
     expect(cdp.clicks).toEqual([]);
   });
 });

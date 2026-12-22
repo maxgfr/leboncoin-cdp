@@ -176,6 +176,14 @@ describe("cu-sheet", () => {
     expect(md).toContain("« Ouvrir »");
     expect(md).toContain("check that 1 thumbnail(s) show.");
   });
+
+  it("never says to select every photo when the folder holds one that `photos:` leaves out", () => {
+    const { root, dir } = setup();
+    writeFileSync(join(dir, "photos", "private.jpg"), "");
+    const md = readFileSync(runCuSheet(root, "ex").path as string, "utf8");
+    expect(md).toContain("ONLY the files listed above");
+    expect(md).not.toContain("Press Cmd+A");
+  });
 });
 
 describe("cu-sheet publish: the live 3-step wizard", () => {
@@ -292,14 +300,14 @@ describe("cu-sheet --action", () => {
     expect(r.ok).toBe(true);
     const s = r.sheet as CuActionSheet;
     expect(s.start_url).toBe(MANAGE.listingUrl);
-    expect(s.record).toBe("leboncoin record ex --url <ad url> --status sold");
+    expect(s.record).toBe("leboncoin record ex --url '<ad url>' --status sold");
     expect(s.notes.join("\n")).toMatch(/no leboncoin_url: find the ad in « Mes annonces » by its title and price/);
     expect(s.notes.join("\n")).toMatch(/status "draft"/);
     const text = md(r);
     expect(text).toContain("## Check first");
     expect(text).toContain("« Marquer comme vendu »");
     expect(text).toContain("« annonce vendue »");
-    expect(text).toContain("replace <ad url> with the ad's URL");
+    expect(text).toContain("replace <ad url> with the ad's URL, inside the quotes");
   });
 
   it("edit: lists the annonce.md values, stops before « Enregistrer », keeps the current status in record", () => {

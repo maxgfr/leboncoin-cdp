@@ -78,7 +78,7 @@ node scripts/leboncoin.mjs record macbook-air-m1 --url https://www.leboncoin.fr/
 # Any later action, same loop (edit, delete, renew, mark-sold, deactivate, reactivate):
 node scripts/leboncoin.mjs cu-sheet macbook-air-m1 --action mark-sold
 node scripts/leboncoin.mjs open macbook-air-m1 --real --action mark-sold
-node scripts/leboncoin.mjs record macbook-air-m1 --url <ad url> --status sold
+node scripts/leboncoin.mjs record macbook-air-m1 --url '<ad url>' --status sold
 
 node scripts/leboncoin.mjs list                            # see local annonces + their state
 node scripts/leboncoin.mjs doctor                          # read-only health check when something breaks
@@ -120,6 +120,25 @@ The description body you write / enrich.
 
 `publish` writes back `leboncoin_id`, `leboncoin_url`, `published_at` and flips
 `status: published`. Full contract: `skills/leboncoin/references/markdown-schema.md`.
+
+### What the CLI refuses
+
+It acts on a real account, so a doubt is a refusal, never a guess:
+
+- **A flag the command does not support**, an extra argument, a malformed value: exit 1 before
+  anything starts. `--dry-run` works on `publish`, `edit`, `delete`, `renew`, `mark-sold`,
+  `deactivate` and `reactivate`: it finds the control or reads the form, then stops (no click,
+  nothing typed or uploaded, no file written). To walk the whole deposit form, use `--diagnostic`.
+- **A control, a dialog or a success message it cannot tie to your ad** (by its Leboncoin id):
+  nothing is clicked or recorded, the ad keeps its local status.
+- **A photo that is not in the listing's `photos/`**, or a link that leads outside the listing
+  folder; and any frontmatter line it cannot read, instead of skipping it.
+- **A price it cannot read whole.** `650`, `259 000 €` and `1.250,50` are read; `259k` is not.
+- **« Non soumis au DPE » that you did not write in `annonce.md`**, even prefilled by Leboncoin.
+- `record` with the URL of another ad than the one the listing already has.
+
+A scrape that misses a page or an ad keeps what it read, lists the rest in `failed_<name>.json`
+and exits 2.
 
 ## The scraper (read-only)
 

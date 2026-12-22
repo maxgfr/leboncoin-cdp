@@ -53,7 +53,7 @@ step and rewrites any value the site changed behind it, records the step in `for
   (`DEPOSIT.finalStepFields`: description, price or address), a `DEPOSIT.finalStepMarkers`
   text (« avant de publier », « je confirme l'exactitude »… — accent/case/’-insensitive) or an
   explicit publish button. `clickNextStep` re-checks this right before every « Continuer » and
-  refuses on the final step, in every mode (diagnostic, semi-auto, dry-run, doctor); only
+  refuses on the final step, in every mode (diagnostic, semi-auto, doctor); only
   `publish --yes` submits, and only after its own fresh final-step check;
 - **stops on a required control it cannot fill** (`missing-required` → « ask the user about »).
   Paid options never block and are never ticked; an unchecked checkbox blocks only with an

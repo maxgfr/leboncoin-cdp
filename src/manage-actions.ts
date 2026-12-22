@@ -3,62 +3,87 @@
  * (delete / mark-sold / deactivate / reactivate / renew / edit):
  *  - find a control on the ad page, inside an overflow « … » menu, or in the
  *    ad's own card on « mes annonces »;
+ *  - confirm in the dialog that click opened, when it is about the target;
  *  - PROVE the outcome before any local state changes (a confirmation text, the
  *    ad page being gone, or the opposite control appearing).
+ * All of it is tied to the targeted listing by ad-scope.ts: a page can show other
+ * listings with the very same buttons.
  */
+import {
+  type AdTarget,
+  type Confirmation,
+  type PageBefore,
+  type ScopedClick,
+  type Watch,
+  clickInOpenedMenu,
+  clickOwnControl,
+  confirmOwnDialog,
+  hasOwnControl,
+  ownProof,
+  saysGone,
+} from "./ad-scope";
 import type { CDPClient } from "./cdp";
-import { clickButton, clickButtonOrMenu, hasButton, pageHasText } from "./deposit-form";
+import { clickButton } from "./deposit-form";
 import { type ButtonSelector, MANAGE } from "./selectors";
+import type { Annonce } from "./types";
 import { delay } from "./utils";
 
-/** Navigate the current tab and give the SPA time to render. */
-export async function navigate(cdp: CDPClient, url: string, settleMs = 3_000): Promise<void> {
+/** Navigate the current tab and give the SPA time to render. False when the browser could not load the page. */
+export async function navigate(cdp: CDPClient, url: string, settleMs = 3_000): Promise<boolean> {
   await cdp.send("Page.enable").catch(() => {});
-  await cdp.send("Page.navigate", { url }).catch(() => {});
-  await delay(settleMs);
-}
-
-/**
- * Click `button` for the ad `adId` inside its card on the current page (a list
- * such as « mes annonces »): find a link to the ad, climb to the enclosing card
- * and click the best-matching visible control there. Returns false if no card.
- */
-export async function clickInAdCard(cdp: CDPClient, adId: string, button: ButtonSelector): Promise<boolean> {
-  return cdp
-    .evaluate<boolean>(
-      `(() => {
-        /* click-in-ad-card */
-        const n = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-        const visible = (el) => !!(el.offsetParent !== null || (el.getClientRects && el.getClientRects().length));
-        const link = Array.from(document.querySelectorAll('a[href]')).find((a) => a.getAttribute('href').includes(${JSON.stringify(adId)}));
-        if (!link) return false;
-        let card = link;
-        for (let i = 0; i < 8 && card.parentElement; i++) {
-          card = card.parentElement;
-          if (card.matches('li, article, [role="listitem"], [role="row"]') || card.querySelectorAll('button, [role="button"]').length >= 1) break;
-        }
-        const wanted = ${JSON.stringify(button.textCandidates)}.map(n);
-        const never = ${JSON.stringify(MANAGE.neverClick)}.map(n);
-        const forbidden = (e) => [n(e.innerText || e.textContent), n(e.getAttribute('aria-label'))].some((t) => t && never.some((x) => t.includes(x)));
-        const els = Array.from(card.querySelectorAll('button, [role="button"], [role="menuitem"], a')).filter((e) => visible(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true' && !forbidden(e));
-        for (const w of wanted) {
-          const el = els.find((e) => { const t = n(e.innerText || e.textContent); const a = n(e.getAttribute('aria-label')); return t === w || a === w || t.startsWith(w + ' ') || a.startsWith(w + ' '); });
-          if (el) { el.click(); return true; }
-        }
-        return false;
-      })()`,
-      false,
-    )
+  const loaded = await cdp
+    .send("Page.navigate", { url })
+    .then((r) => !r?.errorText)
     .catch(() => false);
+  await delay(settleMs);
+  return loaded;
+}
+
+/** The numeric id at the end of an ad URL (`/ad/<category>/<id>`, `/ad/<id>`, `<id>.htm`), or null. */
+function idInAdUrl(url: string): string | null {
+  return url.match(/\/ad\/(?:[^/?#]+\/)?(\d+)(?:\.htm)?(?:[/?#]|$)/)?.[1] ?? url.match(/\/(\d+)\.htm(?:[?#]|$)/)?.[1] ?? null;
 }
 
 /**
- * Find and click a management control for an ad: on the current (ad) page, then
- * behind an overflow menu, then in the ad's OWN card on « mes annonces » (with
- * its card menu). Never a page-wide click on the list: that could hit another ad.
+ * The listing an annonce points at. Throws when annonce.md names two different ones
+ * (leboncoin_id and leboncoin_url): acting on either could hit the wrong ad.
  */
-export async function clickManageControl(cdp: CDPClient, adId: string, button: ButtonSelector): Promise<boolean> {
-  if (await clickButtonOrMenu(cdp, button, MANAGE.overflowMenu)) return true;
+export function targetOf(a: Annonce): AdTarget {
+  const id = a.leboncoin_id ?? "";
+  if (!/^\d+$/.test(id)) throw new Error(`annonce "${a.slug}": leboncoin_id "${id}" is not a Leboncoin ad id (digits only)`);
+  const other = a.leboncoin_url ? idInAdUrl(a.leboncoin_url) : null;
+  if (other && other !== id) {
+    throw new Error(`annonce "${a.slug}": leboncoin_id (${id}) and leboncoin_url (${other}) name two different ads. Fix annonce.md first: nothing was done.`);
+  }
+  return { id, title: a.title };
+}
+
+/** Click `button` in the target's own card (or on its own page). Never page-wide. */
+export async function clickInAdCard(cdp: CDPClient, target: AdTarget, button: ButtonSelector, watch?: Watch): Promise<boolean> {
+  return (await clickOwnControl(cdp, target, button, watch)).clicked;
+}
+
+/** The target's control on the current page, directly or behind its « … » menu. */
+async function clickHere(cdp: CDPClient, target: AdTarget, button: ButtonSelector, watch: Watch): Promise<ScopedClick> {
+  const direct = await clickOwnControl(cdp, target, button, watch);
+  if (direct.clicked) return direct;
+  const menu = await clickOwnControl(cdp, target, MANAGE.overflowMenu);
+  if (!menu.clicked || !menu.before) return direct;
+  await delay(600);
+  const item = await clickInOpenedMenu(cdp, target, button, menu.before, watch);
+  if (item.clicked) return item;
+  // Some menus have no role at all: their items then show up inside the card.
+  return clickOwnControl(cdp, target, button, watch);
+}
+
+/**
+ * Find and click a management control for an ad: on its own page, then in its OWN
+ * card on « mes annonces », each time directly or behind the « … » menu. Null when
+ * no control can be tied to the ad with certainty: nothing was clicked then.
+ */
+export async function clickManageControl(cdp: CDPClient, target: AdTarget, button: ButtonSelector, watch: Watch = {}): Promise<PageBefore | null> {
+  const onPage = await clickHere(cdp, target, button, watch);
+  if (onPage.clicked) return onPage.before ?? null;
   await navigate(cdp, MANAGE.listingUrl);
   // The ad is under « En ligne » (the default tab) or « Expirées ».
   for (const tab of [null, ...MANAGE.listingTabs]) {
@@ -66,46 +91,39 @@ export async function clickManageControl(cdp: CDPClient, adId: string, button: B
       if (!(await clickButton(cdp, tab))) continue;
       await delay(1_500);
     }
-    if (await clickInAdCard(cdp, adId, button)) return true;
-    // The card may hide its actions behind its own « … » menu, rendered as a popup.
-    if (!(await clickInAdCard(cdp, adId, MANAGE.overflowMenu))) continue;
-    await delay(600);
-    return clickInOpenMenu(cdp, button);
+    const inList = await clickHere(cdp, target, button, watch);
+    if (inList.clicked) return inList.before ?? null;
   }
-  return false;
+  return null;
 }
 
-/** Click `button` inside a currently open menu/popup only (role=menu / listbox / dialog). */
-async function clickInOpenMenu(cdp: CDPClient, button: ButtonSelector): Promise<boolean> {
-  return cdp
-    .evaluate<boolean>(
-      `(() => {
-        const n = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-        const visible = (el) => !!(el.offsetParent !== null || (el.getClientRects && el.getClientRects().length));
-        const menus = Array.from(document.querySelectorAll('[role="menu"], [role="listbox"], [role="dialog"]')).filter(visible);
-        const wanted = ${JSON.stringify(button.textCandidates)}.map(n);
-        const never = ${JSON.stringify(MANAGE.neverClick)}.map(n);
-        const forbidden = (e) => [n(e.innerText || e.textContent), n(e.getAttribute('aria-label'))].some((t) => t && never.some((x) => t.includes(x)));
-        for (const m of menus) {
-          const els = Array.from(m.querySelectorAll('button, [role="menuitem"], [role="option"], a')).filter((e) => visible(e) && !forbidden(e));
-          for (const w of wanted) {
-            const el = els.find((e) => n(e.innerText || e.textContent) === w || n(e.getAttribute('aria-label')) === w);
-            if (el) { el.click(); return true; }
-          }
-        }
-        return false;
-      })()`,
-      false,
-    )
-    .catch(() => false);
+export type ControlPlace = "ad-page" | "ad-page-menu" | "my-ads" | "my-ads-menu";
+
+/**
+ * `--dry-run`: where clickManageControl would act, found without a single click (so
+ * a menu is not opened, and only the default tab of « mes annonces » is read).
+ */
+export async function findManageControl(cdp: CDPClient, target: AdTarget, button: ButtonSelector): Promise<ControlPlace | null> {
+  if (await hasOwnControl(cdp, target, button)) return "ad-page";
+  const menuOnPage = await hasOwnControl(cdp, target, MANAGE.overflowMenu);
+  if (menuOnPage) return "ad-page-menu";
+  await navigate(cdp, MANAGE.listingUrl);
+  if (await hasOwnControl(cdp, target, button)) return "my-ads";
+  return (await hasOwnControl(cdp, target, MANAGE.overflowMenu)) ? "my-ads-menu" : null;
 }
 
-/** Click a confirmation control if a confirmation dialog shows up (optional step). */
-export async function confirmIfAsked(cdp: CDPClient, confirm: ButtonSelector, waitMs = 1_500): Promise<boolean> {
+/** What a dry run says about the place it found. */
+export function describePlace(place: ControlPlace): string {
+  const where = place.startsWith("ad-page") ? "the ad's own page" : "the ad's card on « mes annonces »";
+  return place.endsWith("-menu") ? `the « … » menu of ${where} (not opened: whether it holds the control is not checked)` : where;
+}
+
+/** Click the confirmation control if our click opened a dialog about the target (optional step). */
+export async function confirmIfAsked(cdp: CDPClient, target: AdTarget, confirm: ButtonSelector, before: PageBefore, waitMs = 1_500): Promise<Confirmation> {
   await delay(waitMs);
-  const clicked = await clickButton(cdp, confirm);
-  if (clicked) await delay(waitMs);
-  return clicked;
+  const r = await confirmOwnDialog(cdp, target, confirm, before);
+  if (r === "clicked") await delay(waitMs);
+  return r;
 }
 
 export interface OutcomeProof {
@@ -113,18 +131,19 @@ export interface OutcomeProof {
   markers: string[];
   /** A control that only exists once the action happened (e.g. « Réactiver » after a pause). */
   flippedTo?: ButtonSelector;
+  /** The control we clicked: still offered = nothing flipped. */
+  control?: ButtonSelector;
   /** Re-open this URL and look for `goneMarkers` (delete: the ad page must be gone). */
   reloadUrl?: string;
   goneMarkers?: string[];
 }
 
-/** Evidence that the site performed the action, or null (= unconfirmed: do NOT change local state). */
-export async function proveOutcome(cdp: CDPClient, proof: OutcomeProof): Promise<string | null> {
-  if (proof.markers.length && (await pageHasText(cdp, proof.markers))) return "confirmation-text";
-  if (proof.flippedTo && (await hasButton(cdp, proof.flippedTo))) return "control-flipped";
+/** Evidence that the site performed the action on the target, or null (= unconfirmed: do NOT change local state). */
+export async function proveOutcome(cdp: CDPClient, target: AdTarget, proof: OutcomeProof, before: PageBefore): Promise<string | null> {
+  const shown = await ownProof(cdp, target, proof, before);
+  if (shown) return shown;
   if (proof.reloadUrl && proof.goneMarkers?.length) {
-    await navigate(cdp, proof.reloadUrl);
-    if (await pageHasText(cdp, proof.goneMarkers)) return "ad-page-gone";
+    if ((await navigate(cdp, proof.reloadUrl)) && (await saysGone(cdp, target, proof.goneMarkers))) return "ad-page-gone";
   }
   return null;
 }

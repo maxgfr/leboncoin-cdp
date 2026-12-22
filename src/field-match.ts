@@ -144,10 +144,16 @@ export function textBlock(s: string | undefined | null): string {
  * counts as set when the option `wanted` would pick is the one shown — « 12 à
  * 14 » is satisfied by « 12 à 14” (33cm à 37cm) ». A textarea must match exactly.
  */
+/** What the control shows: a `<select>` holds an option's code (« 3 »), its reader sees the label (« C »). */
+export function shownText(f: FieldDescriptor): string {
+  const option = f.type === "select" ? f.options?.find((o) => o.value === f.value) : undefined;
+  return option?.label || String(f.value ?? "");
+}
+
 export function valueAlreadySet(f: FieldDescriptor, wanted: string): boolean {
   if (f.type === "checkbox" || f.type === "switch") return (f.checked === true) === truthy(wanted);
   if (f.type === "textarea") return textBlock(f.value) !== "" && textBlock(f.value) === textBlock(wanted);
-  const shown = normalizeText(f.value);
+  const shown = normalizeText(shownText(f));
   if (!shown) return false;
   if (shown === normalizeText(wanted)) return true;
   const labels = (f.options ?? []).map((o) => o.label);

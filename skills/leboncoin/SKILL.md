@@ -105,6 +105,8 @@ in once by hand (`login` waits for it).
 - `publish` stops on the final review, writes `push-readiness.json` and `publish-preview.png` (read
   both), then waits up to 15 min for the user's click (`--timeout-submit <ms>`). `--diagnostic` never submits. Ended `incomplete`, `form-error` or `not-published`: it
   leaves the window open and writes `handoff.json`; finish only that part with `cu-sheet`, then `record`.
+- `--dry-run` on any of them says what it would do: no click, nothing typed, uploaded or written.
+  A flag a command does not support stops it with exit 1.
 - `--yes` skips the confirmation, or submits: only after the user's explicit yes for that action.
 - The local status changes only when Leboncoin proves the outcome, else the result is `unconfirmed`.
 - Its data stays in `~/.lbc-scraper` (`$LBC_SCRAPER_HOME`), readable by the owner only; its debugging port

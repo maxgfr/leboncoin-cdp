@@ -13,7 +13,7 @@ The loop for any action:
 node scripts/leboncoin.mjs cu-sheet <slug> --action <a>   # → annonces/<slug>/computer-use.md
 node scripts/leboncoin.mjs open <slug> --real --action <a> # the start page, in the user's own browser
 # … the agent performs the action by computer use, following the sheet …
-node scripts/leboncoin.mjs record <slug> --url <ad url> --status <s>
+node scripts/leboncoin.mjs record <slug> --url '<ad url>' --status <s>
 ```
 
 `<a>` is `publish` (default) | `edit` | `delete` | `renew` | `mark-sold` | `deactivate` |
@@ -306,7 +306,7 @@ When the ad is live (the human submitted; the page shows the ad or « Mes annonc
 copy its URL (`https://www.leboncoin.fr/ad/<category>/<id>`) and run:
 
 ```
-node scripts/leboncoin.mjs record <slug> --url <ad url>
+node scripts/leboncoin.mjs record <slug> --url '<ad url>'
 ```
 
 It writes `leboncoin_url`, `leboncoin_id`, `status: published` and `published_at` into
