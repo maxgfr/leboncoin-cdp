@@ -17,6 +17,8 @@ export class CDPClient {
   private nextId = 0;
   private pending = new Map<number, PendingCommand>();
   private eventHandlers = new Map<string, ((params: any) => void)[]>();
+  /** once() calls still waiting: each one ends with an error when the socket goes away. */
+  private waiting = new Set<(reason: Error) => void>();
 
   private constructor(ws: WebSocket) {
     this.ws = ws;
@@ -42,14 +44,21 @@ export class CDPClient {
       // Event from the browser
       if ("method" in msg) {
         const handlers = this.eventHandlers.get(msg.method);
-        handlers?.forEach((fn) => fn(msg.params));
+        for (const fn of [...(handlers ?? [])]) fn(msg.params);
       }
     });
 
-    ws.on("close", () => {
-      this.pending.forEach((cb) => cb.reject(new Error("WebSocket closed")));
-      this.pending.clear();
+    ws.on("close", () => this.abandon("WebSocket closed"));
+  }
+
+  /** Nothing will answer any more: fail what is pending and drop its timers, which would keep Node alive. */
+  private abandon(reason: string): void {
+    this.pending.forEach((cb) => {
+      if (cb.timer) clearTimeout(cb.timer);
+      cb.reject(new Error(reason));
     });
+    this.pending.clear();
+    for (const fail of [...this.waiting]) fail(new Error(reason));
   }
 
   /**
@@ -114,19 +123,27 @@ export class CDPClient {
    */
   once(event: string, timeoutMs = 30_000): Promise<any> {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error(`Timeout waiting for event: ${event}`));
-      }, timeoutMs);
-
-      const handler = (params: any) => {
+      if (this.closed) {
+        reject(new Error("WebSocket closed"));
+        return;
+      }
+      const done = () => {
         clearTimeout(timer);
-        const handlers = this.eventHandlers.get(event);
-        if (handlers) {
-          const idx = handlers.indexOf(handler);
-          if (idx >= 0) handlers.splice(idx, 1);
-        }
+        this.waiting.delete(fail);
+        const handlers = this.eventHandlers.get(event) ?? [];
+        const idx = handlers.indexOf(handler);
+        if (idx >= 0) handlers.splice(idx, 1);
+      };
+      const fail = (reason: Error) => {
+        done();
+        reject(reason);
+      };
+      const handler = (params: any) => {
+        done();
         resolve(params);
       };
+      const timer = setTimeout(() => fail(new Error(`Timeout waiting for event: ${event}`)), timeoutMs);
+      this.waiting.add(fail);
       this.on(event, handler);
     });
   }
@@ -158,11 +175,7 @@ export class CDPClient {
    * Disconnect from the browser tab (does NOT close the browser).
    */
   disconnect(): void {
-    this.pending.forEach((cb) => {
-      if (cb.timer) clearTimeout(cb.timer);
-      cb.reject(new Error("Disconnected"));
-    });
-    this.pending.clear();
+    this.abandon("Disconnected");
     this.ws.close();
   }
 }
