@@ -9032,25 +9032,33 @@ var init_doctor = __esm({
   }
 });
 
+// src/confirm.ts
+import readline from "readline";
+function promptYesNo(question, input = process.stdin) {
+  return new Promise((resolve2) => {
+    const rl = readline.createInterface({ input, output: process.stdout });
+    rl.once("close", () => resolve2(false));
+    rl.question(question, (answer) => {
+      resolve2(/^y(es)?$/i.test(answer.trim()));
+      rl.close();
+    });
+  });
+}
+var init_confirm = __esm({
+  "src/confirm.ts"() {
+    "use strict";
+  }
+});
+
 // src/delete.ts
 var delete_exports = {};
 __export(delete_exports, {
   runDelete: () => runDelete
 });
 import path13 from "path";
-import readline from "readline";
 async function defaultConnect5(url) {
   const { connectAndNavigate: connectAndNavigate2 } = await Promise.resolve().then(() => (init_browser(), browser_exports));
   return connectAndNavigate2(url);
-}
-function promptYesNo(question) {
-  return new Promise((resolve2) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(question, (answer) => {
-      rl.close();
-      resolve2(/^y(es)?$/i.test(answer.trim()));
-    });
-  });
 }
 async function runDelete(annoncesDir, slug, opts = {}, deps = {}) {
   const dir = path13.join(annoncesDir, slug);
@@ -9102,6 +9110,7 @@ var init_delete = __esm({
     "use strict";
     init_auth();
     init_captcha();
+    init_confirm();
     init_logger();
     init_manage_actions();
     init_markdown();
@@ -9120,19 +9129,9 @@ __export(manage_exports, {
   runRenew: () => runRenew
 });
 import path14 from "path";
-import readline2 from "readline";
 async function defaultConnect6(url) {
   const { connectAndNavigate: connectAndNavigate2 } = await Promise.resolve().then(() => (init_browser(), browser_exports));
   return connectAndNavigate2(url);
-}
-function promptYesNo2(question) {
-  return new Promise((resolve2) => {
-    const rl = readline2.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(question, (answer) => {
-      rl.close();
-      resolve2(/^y(es)?$/i.test(answer.trim()));
-    });
-  });
 }
 async function withAd(annoncesDir, slug, opts, deps, cfg, stage) {
   const dir = path14.join(annoncesDir, slug);
@@ -9141,7 +9140,7 @@ async function withAd(annoncesDir, slug, opts, deps, cfg, stage) {
   if (!cfg.allow.includes(a.status)) throw new Error(`annonce "${slug}" is "${a.status}" \u2014 expected ${cfg.allow.join(" or ")}`);
   cfg.validate?.(a);
   if (cfg.confirm && !opts.yes) {
-    const ask = deps.confirm ?? promptYesNo2;
+    const ask = deps.confirm ?? promptYesNo;
     if (!await ask(cfg.confirm(a))) {
       logger.info("Aborted \u2014 nothing changed.");
       return { ok: false, reason: "aborted" };
@@ -9269,6 +9268,7 @@ var init_manage = __esm({
     init_auth();
     init_captcha();
     init_deposit_form();
+    init_confirm();
     init_logger();
     init_manage_actions();
     init_markdown();

@@ -10,10 +10,10 @@
  * with a fake CDP client, no browser, no stdin.
  */
 import path from "node:path";
-import readline from "node:readline";
 import { ensureLoggedIn } from "./auth";
 import type { CDPClient } from "./cdp";
 import { isOnCaptcha, waitForCaptchaResolution } from "./captcha";
+import { promptYesNo } from "./confirm";
 import { logger } from "./logger";
 import { clickManageControl, confirmIfAsked, proveOutcome } from "./manage-actions";
 import { parseAnnonce, writeAnnonce } from "./markdown";
@@ -41,16 +41,6 @@ export interface DeleteResult {
 async function defaultConnect(url: string): Promise<CDPClient> {
   const { connectAndNavigate } = await import("./browser");
   return connectAndNavigate(url);
-}
-
-function promptYesNo(question: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(question, (answer) => {
-      rl.close();
-      resolve(/^y(es)?$/i.test(answer.trim()));
-    });
-  });
 }
 
 export async function runDelete(annoncesDir: string, slug: string, opts: DeleteOptions = {}, deps: Partial<DeleteDeps> = {}): Promise<DeleteResult> {
