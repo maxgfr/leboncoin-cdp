@@ -5,7 +5,7 @@ name: Release
 # warrant one (feat → minor, fix → patch, `!`/BREAKING → major):
 #   - runs the full gate (typecheck / test / reproducible bundle),
 #   - computes the next version and syncs it across package.json / src/types.ts /
-#     SKILL.md / CHANGELOG.md and rebuilds the bundle (scripts/sync-version.mjs),
+#     skills/leboncoin/SKILL.md / CHANGELOG.md and rebuilds the bundle (scripts/sync-version.mjs),
 #   - commits the bump back to `main` as `chore(release): <v> [skip ci]`,
 #   - tags `v<version>` and creates the GitHub release with auto notes + tarball.
 # No npm-registry publish (GitHub release only) — uses the built-in GITHUB_TOKEN.
