@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.7.4](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.3...v1.7.4) (2026-12-22)
+
+
+### Bug Fixes
+
+* **browser:** no keychain dialog for a profile created under another HOME ([1e3b390](https://github.com/maxgfr/leboncoin-cdp/commit/1e3b3904bde63fce9bc51d1ce53326c1685aeb75))
+* **cdp:** stop waiting once the browser tab is closed ([0635b8f](https://github.com/maxgfr/leboncoin-cdp/commit/0635b8f580a44abbb272866546a8d788cac19725))
+* take an input that ends without an answer as a no ([a6d798a](https://github.com/maxgfr/leboncoin-cdp/commit/a6d798ab1eef4b5130eeeb917901a8bd5bc93a5a))
+
 ## [1.7.3](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.2...v1.7.3) (2026-12-21)
 
 
