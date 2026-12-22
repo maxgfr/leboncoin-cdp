@@ -60,6 +60,18 @@ describe("digest", () => {
     expect(md).toContain("brand=Apple");
   });
 
+  it("takes the mean of the two middle prices when their number is even", () => {
+    const stats = (...prices: number[]) =>
+      digest(
+        annonce,
+        prices.map((price) => ad({ price })),
+      );
+    expect(stats(100, 300)).toContain("median **200 €**");
+    expect(stats(400, 100, 300, 200)).toContain("median **250 €**");
+    expect(stats(100, 101)).toContain("median **100.5 €**");
+    expect(stats(100)).toContain("median **100 €**");
+  });
+
   it("escapes pipes in titles", () => {
     const md = digest(annonce, [ad({ title: "A | B" })]);
     expect(md).toContain("A \\| B");
