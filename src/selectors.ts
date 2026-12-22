@@ -15,7 +15,7 @@
  * it. Last captured against the live, logged-in site on 2026-10-01 (fixtures in
  * src/__mocks__/deposit-*.html). Every list here can be extended WITHOUT a
  * rebuild through ~/.lbc-scraper/site.json (see site-overrides.ts).
- * See references/deposit-form-mapping.md for the site-drift runbook.
+ * See skills/leboncoin/references/deposit-form-mapping.md for the site-drift runbook.
  */
 
 export const BASE_URL = "https://www.leboncoin.fr";

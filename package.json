@@ -18,9 +18,8 @@
     "leboncoin": "scripts/leboncoin.mjs"
   },
   "files": [
-    "SKILL.md",
+    "skills",
     "scripts",
-    "references",
     "assets",
     "src"
   ],
@@ -39,14 +38,14 @@
     "annonces"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && node scripts/sync-skill.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "lint": "biome ci .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
-    "check:build": "tsup && git diff --exit-code -- scripts/leboncoin.mjs",
+    "check:build": "pnpm run build && git diff --exit-code -- scripts/leboncoin.mjs skills/leboncoin",
     "demo": "node scripts/leboncoin.mjs validate example-annonce --annonces-dir assets",
     "release": "semantic-release"
   },

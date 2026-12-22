@@ -7,7 +7,7 @@ import { DomCDP, fixture } from "./helpers/dom-cdp";
 /**
  * The real in-page introspection, run against the deposit wizard as captured
  * live on 2026-10-01 (anonymized). If Leboncoin's markup drifts, re-capture
- * these fixtures (see references/deposit-form-mapping.md) and these tests show
+ * these fixtures (see skills/leboncoin/references/deposit-form-mapping.md) and these tests show
  * exactly what changed.
  */
 

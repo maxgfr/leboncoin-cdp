@@ -27,7 +27,7 @@ Leboncoin changes something, `doctor` says what broke.
 - **The agent skill:**
 
   ```bash
-  npx skills add maxgfr/leboncoin-cdp
+  npx skills add maxgfr/leboncoin-cdp       # -g for every project
   ```
 
 - **The CLI, via Homebrew** (puts a `leboncoin` command on your `PATH`):
@@ -98,7 +98,7 @@ node scripts/leboncoin.mjs doctor                          # read-only health ch
 | `list` / `status` | Show local annonces and their published state. |
 | `scrape` | The original read-only scraper (search results + ad details). |
 
-See `SKILL.md` and `references/` for the full playbook, the markdown schema, the deposit-form
+See `skills/leboncoin/SKILL.md` and `skills/leboncoin/references/` for the full playbook, the markdown schema, the deposit-form
 selector map, and the safety/captcha notes.
 
 ### Markdown schema (source of truth)
@@ -119,7 +119,7 @@ The description body you write / enrich.
 ```
 
 `publish` writes back `leboncoin_id`, `leboncoin_url`, `published_at` and flips
-`status: published`. Full contract: `references/markdown-schema.md`.
+`status: published`. Full contract: `skills/leboncoin/references/markdown-schema.md`.
 
 ## The scraper (read-only)
 
@@ -146,17 +146,18 @@ Flags: `--query/-q`, `--output/-o`, `--config/-c`, `--with-details/-d`, `--detai
   pass `--yes` (which is still not headless: a captcha at submit needs a human).
 - **DataDome** challenges are detected and wait up to 5 min for you to solve them.
 - **Your account, your terms** — automating posts/deletes may violate Leboncoin's ToS and
-  risks account action. See `references/captcha-and-safety.md`.
+  risks account action. See `skills/leboncoin/references/captcha-and-safety.md`.
 
 ## Development
 
 Zero **runtime** dependencies: the TypeScript in `src/` is bundled by tsup into a single
 committed ESM file, `scripts/leboncoin.mjs` (`ws` is inlined), runnable on Node ≥ 18 with no
-install.
+install. The build copies it, with the example annonce, into `skills/leboncoin/`: the folder
+`npx skills add` installs.
 
 ```bash
 pnpm install
-pnpm run build       # tsup → scripts/leboncoin.mjs
+pnpm run build       # tsup → scripts/leboncoin.mjs, then the copy in skills/leboncoin/
 pnpm test            # vitest
 pnpm run typecheck
 pnpm run check:build # rebuild and assert the committed bundle is reproducible
@@ -164,7 +165,7 @@ pnpm run demo        # offline smoke: validate the example annonce
 ```
 
 Releases are automated with **semantic-release** on push to `main` (Conventional Commits):
-it syncs the version across `package.json` / `src/types.ts` / `SKILL.md`, rebuilds the
+it syncs the version across `package.json` / `src/types.ts` / `skills/leboncoin/SKILL.md`, rebuilds the
 bundle, and publishes a GitHub release with the tarball. No npm-registry publish.
 
 ## License
