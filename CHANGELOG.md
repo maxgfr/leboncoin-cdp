@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.7.6](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.5...v1.7.6) (2026-12-22)
+
+
+### Bug Fixes
+
+* **cdp:** drop the timers of pending commands once the tab is closed ([5093e42](https://github.com/maxgfr/leboncoin-cdp/commit/5093e424cb3106b504d77d943263fbec46c10ed0))
+* **comparables:** take the mean of the two middle prices as the median ([670c6bb](https://github.com/maxgfr/leboncoin-cdp/commit/670c6bbfba164c378cc18a6c787d4f56bddc409a))
+* refuse what cannot be done safely on the owner's account ([ef7fd48](https://github.com/maxgfr/leboncoin-cdp/commit/ef7fd48a285fc77706c612a3bc877759e3365c88))
+* **scrape:** report a partial scrape instead of a success ([1211655](https://github.com/maxgfr/leboncoin-cdp/commit/1211655aee35843ca7d6a1f0d2cab783cef4134b))
+
 ## [1.7.5](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.4...v1.7.5) (2026-12-22)
 
 
