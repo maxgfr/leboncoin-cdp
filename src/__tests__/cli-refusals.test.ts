@@ -253,6 +253,16 @@ describe("a partial scrape is not a success", () => {
     expect(JSON.parse(readFileSync(join(out, "details_s.json"), "utf8"))).toEqual([]);
   });
 
+  it("scrape --rate-limit 0 is applied, not read as « not given »", async () => {
+    const { config } = await import("../config");
+    const out = join(root, "out");
+    mkdirSync(out);
+    config.scraping.rateLimit = 1000;
+    state.cdp = brokenSite(2);
+    await run("scrape", "-q", "text=x", "-o", "s", "--rate-limit", "0", "--output-dir", out);
+    expect(config.scraping.rateLimit).toBe(0);
+  });
+
   it("comparables: same, and an ad without details keeps its search data", async () => {
     state.cdp = brokenSite(2);
     const r = await run("comparables", "a", "--with-details", "--json");

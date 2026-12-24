@@ -63,7 +63,7 @@ export async function runScrape(args: ScrapeOptions): Promise<ScrapeResult> {
   if (args.debuggingPort) config.browser.debuggingPort = args.debuggingPort;
   if (args.pageTimeout) config.browser.timeout = args.pageTimeout;
   if (args.maxRetries) config.scraping.maxRetries = args.maxRetries;
-  if (args.rateLimit) config.scraping.rateLimit = args.rateLimit;
+  if (args.rateLimit !== undefined) config.scraping.rateLimit = args.rateLimit;
   if (args.maxPages) config.scraping.maxPages = args.maxPages;
   if (args.outputDir) config.output.directory = args.outputDir;
   if (args.saveRaw) config.output.saveRawJson = true;
