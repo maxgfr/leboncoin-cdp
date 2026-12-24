@@ -102,6 +102,25 @@ async function navigateWithCaptchaHandling(cdp: CDPClient, url: string): Promise
   }
 }
 
+/** Reading again would only repeat these: a refusal, an ad that is gone, a browser that was closed. */
+const LASTING = /BLOCKED|CAPTCHA not solved|HTTP_4|OTHER_AD|CDP connection|WebSocket/;
+
+/** Read a failed page again, up to `--retries` times. Returns the last error, or null once `read` worked. */
+async function retryRead(error: any, read: () => Promise<void>): Promise<any> {
+  const max = config.scraping.maxRetries;
+  for (let n = 1; n <= max && !LASTING.test(error?.message ?? ""); n++) {
+    logger.warn(`${error?.message ?? error} — retry ${n}/${max}`);
+    await delay(config.scraping.rateLimit + Math.floor(Math.random() * 2_000));
+    try {
+      await read();
+      return null;
+    } catch (next) {
+      error = next;
+    }
+  }
+  return error;
+}
+
 /** A page (of results, or one ad) that could not be read. */
 export interface FailedPage {
   url: string;
@@ -205,6 +224,8 @@ export async function scrapeAllSearchPages(cdp: CDPClient, search: NormalizedSea
           error = second;
         }
       }
+      error = await retryRead(error, readByNavigation);
+      if (!error) continue;
       failed.push({ url: pageUrl, error: error?.message ?? String(error) });
       logger.error(`Failed page ${i}: ${error?.message ?? error}`);
     }
@@ -233,7 +254,7 @@ export async function scrapeAdDetails(cdp: CDPClient, urls: string[], buildId: s
     logger.progress(i + 1, urls.length);
     const url = urls[i] as string;
 
-    try {
+    const readAd = async () => {
       const urlPath = url.replace(/^https?:\/\/[^/]+/, "");
       const raw = buildId ? requestedAd(findAdPayload(await fetchAdDataRoute(cdp, buildId, urlPath)), url) : null;
       if (raw) {
@@ -245,16 +266,23 @@ export async function scrapeAdDetails(cdp: CDPClient, urls: string[], buildId: s
         if (!found) throw new Error("NO_AD_DATA");
         result.success.push(processAdData(found));
       }
-    } catch (error: any) {
-      if ((error.message?.includes("BLOCKED") || error.message?.includes("CAPTCHA")) && !retried.has(i)) {
+    };
+
+    try {
+      await readAd();
+    } catch (first: any) {
+      if ((first.message?.includes("BLOCKED") || first.message?.includes("CAPTCHA")) && !retried.has(i)) {
         // Navigate to the ad page to clear CAPTCHA, then retry this ad once.
         retried.add(i);
         await navigateWithCaptchaHandling(cdp, url).catch(() => {});
         i--;
         continue;
       }
-      result.failed.push({ url, error: error instanceof Error ? error.message : String(error) });
-      logger.error(`Failed: ${url}`);
+      const error = await retryRead(first, readAd);
+      if (error) {
+        result.failed.push({ url, error: error instanceof Error ? error.message : String(error) });
+        logger.error(`Failed: ${url}`);
+      }
     }
 
     if (i < urls.length - 1) {

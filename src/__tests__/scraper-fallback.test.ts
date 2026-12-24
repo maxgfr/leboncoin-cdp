@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../utils", async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
@@ -8,7 +8,7 @@ vi.mock("../utils", async (importOriginal) => {
 import { config } from "../config";
 import { JsonSniffer, adsFromLinks, readPageSnapshot, searchFromSnapshot } from "../page-payload";
 import { normalizeSearchInput } from "../query";
-import { scrapeAllSearchPages } from "../scraper";
+import { scrapeAdDetails, scrapeAllSearchPages } from "../scraper";
 import { DomCDP, fixture } from "./helpers/dom-cdp";
 
 const ad = (id: number) => ({ list_id: id, subject: `Ad ${id}`, url: `https://www.leboncoin.fr/ad/informatique/${id}`, price: [100 + id] });
@@ -101,5 +101,67 @@ describe("scrapeAllSearchPages", () => {
     expect(r.source).toBe("json-script");
     expect(r.buildId).toBe("");
     expect(r.ads.map((a) => a.list_id)).toEqual([1000001, 1000002, 1000003, 2000001, 2000002, 2000003]);
+  });
+});
+
+describe("--retries", () => {
+  const start = () => {
+    config.scraping.maxPages = 2;
+    let left = 0;
+    const visits: string[] = [];
+    const cdp = new DomCDP(appRouterPage([1000001], 70), {
+      url: "https://www.leboncoin.fr/recherche?text=x",
+      onNavigate: (url) => {
+        visits.push(url);
+        return left-- > 0 ? "<html><body>Oups</body></html>" : appRouterPage([2000001], 70);
+      },
+    });
+    const failTimes = (n: number) => {
+      left = n;
+    };
+    return { cdp: cdp as never, visits, failTimes };
+  };
+  const search = normalizeSearchInput("x", "https://www.leboncoin.fr");
+  const initial = config.scraping.maxRetries;
+  afterEach(() => {
+    config.scraping.maxRetries = initial;
+  });
+
+  it("reads a failed result page again, that many times", async () => {
+    const s = start();
+    config.scraping.maxRetries = 3;
+    s.failTimes(3);
+    const r = await scrapeAllSearchPages(s.cdp, search);
+    expect(r.failed).toEqual([]);
+    expect(r.ads.map((a) => a.list_id)).toEqual([1000001, 2000001]);
+  });
+
+  it("does the same for an ad, and reports it when every retry failed", async () => {
+    const s = start();
+    const visits = async (retries: number) => {
+      config.scraping.maxRetries = retries;
+      s.failTimes(Infinity);
+      s.visits.length = 0;
+      const r = await scrapeAdDetails(s.cdp, ["https://www.leboncoin.fr/ad/informatique/3000001"], "");
+      expect(r).toEqual({ success: [], failed: [{ url: "https://www.leboncoin.fr/ad/informatique/3000001", error: "NO_AD_DATA" }] });
+      return s.visits.length;
+    };
+    expect(await visits(0)).toBe(1);
+    expect(await visits(2)).toBe(3);
+  });
+
+  it("does not insist on a page that refuses it", async () => {
+    const s = start();
+    config.scraping.maxRetries = 3;
+    let reads = 0;
+    const cdp = Object.assign(Object.create(s.cdp), {
+      evaluate: async () => {
+        reads++;
+        throw new Error("HTTP_404");
+      },
+    });
+    const r = await scrapeAdDetails(cdp, ["https://www.leboncoin.fr/ad/informatique/3000001"], "build");
+    expect(r.failed.map((f) => f.error)).toEqual(["HTTP_404"]);
+    expect(reads).toBe(1);
   });
 });

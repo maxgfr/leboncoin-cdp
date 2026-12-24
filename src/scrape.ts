@@ -62,7 +62,7 @@ export async function runScrape(args: ScrapeOptions): Promise<ScrapeResult> {
   selectBrowser({ browser: args.browser, chromePath: args.chromePath, resetProfile: args.resetProfile, copyProfile: args.copyProfile });
   if (args.debuggingPort) config.browser.debuggingPort = args.debuggingPort;
   if (args.pageTimeout) config.browser.timeout = args.pageTimeout;
-  if (args.maxRetries) config.scraping.maxRetries = args.maxRetries;
+  if (args.maxRetries !== undefined) config.scraping.maxRetries = args.maxRetries;
   if (args.rateLimit !== undefined) config.scraping.rateLimit = args.rateLimit;
   if (args.maxPages) config.scraping.maxPages = args.maxPages;
   if (args.outputDir) config.output.directory = args.outputDir;

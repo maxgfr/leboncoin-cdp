@@ -284,6 +284,8 @@ Preserves the original flags: `--query`/`-q`, `--output`/`-o`, `--config`/`-c`,
 `__NEXT_DATA__`, else inline JSON, else the JSON the page downloads, else the `/ad/` links;
 pagination uses the `/_next/data` route and falls back to real `&page=N` navigation.
 `--save-raw` also writes the raw first-page payload (`raw_<name>.json`).
+- `--retries <n>` (default 5) — how many times a result page after the first, or an ad, is read again
+  when it did not load. A refusal (403, 404…) or an unsolved captcha is not insisted on.
 - `--json` prints `{complete,results,details,failed[],failedPath?}`.
 - Exit 2 when a result page or an ad could not be read: the files hold what was read, and
   `failed_<name>.json` lists the rest (`[{url,error}]`).

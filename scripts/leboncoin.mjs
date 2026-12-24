@@ -5892,6 +5892,20 @@ async function navigateWithCaptchaHandling(cdp, url) {
     if (!ok) throw new Error("CAPTCHA not solved within 5 minutes");
   }
 }
+async function retryRead(error, read) {
+  const max = config.scraping.maxRetries;
+  for (let n = 1; n <= max && !LASTING.test(error?.message ?? ""); n++) {
+    logger.warn(`${error?.message ?? error} \u2014 retry ${n}/${max}`);
+    await delay(config.scraping.rateLimit + Math.floor(Math.random() * 2e3));
+    try {
+      await read();
+      return null;
+    } catch (next) {
+      error = next;
+    }
+  }
+  return error;
+}
 async function scrapeAllSearchPages(cdp, search) {
   logger.startTask("Scraping search results");
   let first;
@@ -5952,6 +5966,8 @@ async function scrapeAllSearchPages(cdp, search) {
           error = second;
         }
       }
+      error = await retryRead(error, readByNavigation);
+      if (!error) continue;
       failed.push({ url: pageUrl, error: error?.message ?? String(error) });
       logger.error(`Failed page ${i}: ${error?.message ?? error}`);
     }
@@ -5972,7 +5988,7 @@ async function scrapeAdDetails(cdp, urls, buildId) {
   for (let i = 0; i < urls.length; i++) {
     logger.progress(i + 1, urls.length);
     const url = urls[i];
-    try {
+    const readAd = async () => {
       const urlPath = url.replace(/^https?:\/\/[^/]+/, "");
       const raw = buildId ? requestedAd(findAdPayload(await fetchAdDataRoute(cdp, buildId, urlPath)), url) : null;
       if (raw) {
@@ -5983,16 +5999,22 @@ async function scrapeAdDetails(cdp, urls, buildId) {
         if (!found) throw new Error("NO_AD_DATA");
         result.success.push(processAdData(found));
       }
-    } catch (error) {
-      if ((error.message?.includes("BLOCKED") || error.message?.includes("CAPTCHA")) && !retried.has(i)) {
+    };
+    try {
+      await readAd();
+    } catch (first) {
+      if ((first.message?.includes("BLOCKED") || first.message?.includes("CAPTCHA")) && !retried.has(i)) {
         retried.add(i);
         await navigateWithCaptchaHandling(cdp, url).catch(() => {
         });
         i--;
         continue;
       }
-      result.failed.push({ url, error: error instanceof Error ? error.message : String(error) });
-      logger.error(`Failed: ${url}`);
+      const error = await retryRead(first, readAd);
+      if (error) {
+        result.failed.push({ url, error: error instanceof Error ? error.message : String(error) });
+        logger.error(`Failed: ${url}`);
+      }
     }
     if (i < urls.length - 1) {
       await delay(config.scraping.rateLimit + Math.floor(Math.random() * 1500));
@@ -6001,7 +6023,7 @@ async function scrapeAdDetails(cdp, urls, buildId) {
   logger.endTask();
   return result;
 }
-var FALLBACK_MAX_PAGES;
+var FALLBACK_MAX_PAGES, LASTING;
 var init_scraper = __esm({
   "src/scraper.ts"() {
     "use strict";
@@ -6014,6 +6036,7 @@ var init_scraper = __esm({
     init_query();
     init_utils();
     FALLBACK_MAX_PAGES = 100;
+    LASTING = /BLOCKED|CAPTCHA not solved|HTTP_4|OTHER_AD|CDP connection|WebSocket/;
   }
 });
 
@@ -6035,7 +6058,7 @@ async function runScrape(args) {
   selectBrowser({ browser: args.browser, chromePath: args.chromePath, resetProfile: args.resetProfile, copyProfile: args.copyProfile });
   if (args.debuggingPort) config.browser.debuggingPort = args.debuggingPort;
   if (args.pageTimeout) config.browser.timeout = args.pageTimeout;
-  if (args.maxRetries) config.scraping.maxRetries = args.maxRetries;
+  if (args.maxRetries !== void 0) config.scraping.maxRetries = args.maxRetries;
   if (args.rateLimit !== void 0) config.scraping.rateLimit = args.rateLimit;
   if (args.maxPages) config.scraping.maxPages = args.maxPages;
   if (args.outputDir) config.output.directory = args.outputDir;
