@@ -286,17 +286,46 @@ function serializeAnnonce(a) {
 function writeAnnonce(dir, a) {
   fs.writeFileSync(path.join(dir, ANNONCE_FILENAME), serializeAnnonce(a));
 }
+function editState(raw, a, changes) {
+  const { fm, body } = splitFrontmatter(raw);
+  const lines = fm.split("\n");
+  const lineOf = (key) => lines.findIndex((l) => l.startsWith(`${key}:`));
+  for (const [n, key] of STATE_KEYS.entries()) {
+    if (!(key in changes) || changes[key] === a[key]) continue;
+    const value = changes[key];
+    const at = lineOf(key);
+    if (value === void 0) {
+      if (at !== -1) lines.splice(at, 1);
+      continue;
+    }
+    const line = `${key}: ${key === "status" ? value : q(value)}`;
+    if (at !== -1) {
+      const old = lines[at].slice(key.length + 1).trim();
+      const comment = old.slice(stripComment(old).length).trim();
+      lines[at] = comment ? `${line} ${comment}` : line;
+      continue;
+    }
+    const before = STATE_KEYS.slice(0, n).map(lineOf).filter((l) => l !== -1);
+    lines.splice(before.length ? Math.max(...before) + 1 : lines.length, 0, line);
+  }
+  const text = `---
+${lines.join("\n")}
+---
+${body}`;
+  return raw.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text;
+}
 function updateAnnonce(dir, changes) {
-  let a;
+  const file = path.join(dir, ANNONCE_FILENAME);
+  let text;
   try {
-    a = parseAnnonce(dir);
+    text = editState(fs.readFileSync(file, "utf8"), parseAnnonce(dir), changes);
   } catch (e) {
     const lines = Object.entries(changes).filter(([, v]) => v !== void 0);
     throw new Error(
       `Leboncoin did it, but annonce.md could not be updated: ${e.message}. Repair it, then set ${lines.map(([k, v]) => `${k}: ${v}`).join(", ")}`
     );
   }
-  writeAnnonce(dir, { ...a, ...changes });
+  fs.writeFileSync(file, text);
 }
 function scaffoldAnnonce(dir, init = {}, opts = {}) {
   const file = path.join(dir, ANNONCE_FILENAME);
@@ -367,7 +396,7 @@ function listAnnonces(root) {
   }
   return out;
 }
-var ANNONCE_FILENAME, PHOTOS_DIRNAME, PLACEHOLDER_BODY, PHOTO_EXTS, STATUSES, KEYS, isCommentLine;
+var ANNONCE_FILENAME, PHOTOS_DIRNAME, PLACEHOLDER_BODY, PHOTO_EXTS, STATUSES, KEYS, isCommentLine, STATE_KEYS;
 var init_markdown = __esm({
   "src/markdown.ts"() {
     "use strict";
@@ -398,6 +427,7 @@ var init_markdown = __esm({
       "renewed_at"
     ];
     isCommentLine = (l) => l.trimStart().startsWith("#");
+    STATE_KEYS = ["status", "leboncoin_id", "leboncoin_url", "published_at", "deleted_at", "sold_at", "paused_at", "renewed_at"];
   }
 });
 
@@ -7810,25 +7840,23 @@ function runRecord(annoncesDir, slug, opts) {
     );
   }
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  const wasPaused = a.status === "paused";
-  a.leboncoin_url = opts.url;
-  a.leboncoin_id = id;
-  a.status = status;
-  if (status === "published" && !a.published_at) a.published_at = now;
-  if (status === "published" && wasPaused) a.paused_at = void 0;
-  if (given === "renewed") a.renewed_at = now;
-  if (status === "sold" && !a.sold_at) a.sold_at = now;
-  if (status === "paused" && !a.paused_at) a.paused_at = now;
-  if (status === "deleted" && !a.deleted_at) a.deleted_at = now;
-  writeAnnonce(dir, a);
+  const changes = { leboncoin_url: opts.url, leboncoin_id: id, status };
+  if (status === "published" && !a.published_at) changes.published_at = now;
+  if (status === "published" && a.status === "paused") changes.paused_at = void 0;
+  if (given === "renewed") changes.renewed_at = now;
+  if (status === "sold" && !a.sold_at) changes.sold_at = now;
+  if (status === "paused" && !a.paused_at) changes.paused_at = now;
+  if (status === "deleted" && !a.deleted_at) changes.deleted_at = now;
+  updateAnnonce(dir, changes);
+  const after = { ...a, ...changes };
   const handoffRemoved = clearHandoff(dir);
   return {
     slug,
     status,
     leboncoin_id: id,
     leboncoin_url: opts.url,
-    published_at: a.published_at,
-    ...a.renewed_at ? { renewed_at: a.renewed_at } : {},
+    published_at: after.published_at,
+    ...after.renewed_at ? { renewed_at: after.renewed_at } : {},
     handoffRemoved
   };
 }

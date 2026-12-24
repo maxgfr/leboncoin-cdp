@@ -11,6 +11,7 @@ import {
   resolvePhotoPaths,
   scaffoldAnnonce,
   serializeAnnonce,
+  updateAnnonce,
   writeAnnonce,
 } from "../markdown";
 import type { Annonce } from "../types";
@@ -157,6 +158,57 @@ describe("frontmatter inline comments", () => {
     const a: Annonce = { ...sample, slug: "hash", title: "Livre C # et F# — tome #2", attributes: { langage: "C# # .NET" } };
     writeAnnonce(dir, a);
     expect(parseAnnonce(dir)).toEqual(a);
+  });
+});
+
+describe("updateAnnonce", () => {
+  const owned = [
+    "---",
+    "# ask 700, accept 650",
+    "price: 650 # last price",
+    'title: "Vélo"',
+    "bought_at: 2021",
+    "attributes:",
+    "  Marque: Btwin   # on the frame",
+    "status: draft  # local state",
+    "",
+    "# photos: the owner's own order",
+    "photos: [b.jpg, a.jpg]",
+    "---",
+    "",
+    "Description.",
+    "",
+  ];
+  const write = (lines: string[], eol = "\n") => {
+    const dir = join(scratch(), "owned");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, ANNONCE_FILENAME), lines.join(eol));
+    return dir;
+  };
+  const text = (dir: string) => readFileSync(join(dir, ANNONCE_FILENAME), "utf8");
+  const status = owned.indexOf("status: draft  # local state");
+
+  it.each(["\n", "\r\n"])("changes only the lines it sets: comments, unknown keys and layout stay (%j)", (eol) => {
+    const dir = write(owned, eol);
+    updateAnnonce(dir, { status: "published", leboncoin_url: "https://www.leboncoin.fr/ad/velos/1#x", leboncoin_id: "1", published_at: "2026-01-01" });
+    const state = [
+      "status: published # local state",
+      'leboncoin_id: "1"',
+      'leboncoin_url: "https://www.leboncoin.fr/ad/velos/1#x"',
+      'published_at: "2026-01-01"',
+    ];
+    expect(text(dir)).toBe([...owned.slice(0, status), ...state, ...owned.slice(status + 1)].join(eol));
+    expect(parseAnnonce(dir)).toMatchObject({ status: "published", leboncoin_id: "1", photos: ["b.jpg", "a.jpg"], attributes: { Marque: "Btwin" } });
+
+    updateAnnonce(dir, { status: "paused", paused_at: "2026-02-01" });
+    updateAnnonce(dir, { status: "published", paused_at: undefined });
+    expect(text(dir)).toBe([...owned.slice(0, status), ...state, ...owned.slice(status + 1)].join(eol));
+  });
+
+  it("adds a status the owner never wrote", () => {
+    const dir = write(["---", "title: Vélo", "---", "Description."]);
+    updateAnnonce(dir, { status: "deleted", deleted_at: "2026-01-01" });
+    expect(text(dir)).toBe(["---", "title: Vélo", "status: deleted", 'deleted_at: "2026-01-01"', "---", "Description."].join("\n"));
   });
 });
 

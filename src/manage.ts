@@ -32,7 +32,7 @@ import {
   proveOutcome,
   targetOf,
 } from "./manage-actions";
-import { parseAnnonce, updateAnnonce } from "./markdown";
+import { type AnnonceState, parseAnnonce, updateAnnonce } from "./markdown";
 import { fillForm } from "./publish";
 import { readFormError } from "./readiness";
 import { captureScreenshot } from "./screenshot";
@@ -148,7 +148,7 @@ async function lifecycle(
   label: string,
   button: ButtonSelector,
   proof: OutcomeProof,
-  changes: () => Partial<Annonce>,
+  changes: () => Partial<AnnonceState>,
 ): Promise<ManageResult> {
   // Never transition local status when the control wasn't found — that would
   // desync local state from a still-published ad.

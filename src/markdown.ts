@@ -312,22 +312,57 @@ export function writeAnnonce(dir: string, a: Annonce): void {
   fs.writeFileSync(path.join(dir, ANNONCE_FILENAME), serializeAnnonce(a));
 }
 
+/** What a command writes back once Leboncoin did the action; every other key is the owner's. */
+const STATE_KEYS = ["status", "leboncoin_id", "leboncoin_url", "published_at", "deleted_at", "sold_at", "paused_at", "renewed_at"] as const;
+export type AnnonceState = Pick<Annonce, (typeof STATE_KEYS)[number]>;
+
+/** `raw` with `changes` applied line by line: comments, unknown keys and layout are the owner's and stay as they are. */
+function editState(raw: string, a: Annonce, changes: Partial<AnnonceState>): string {
+  const { fm, body } = splitFrontmatter(raw);
+  const lines = fm.split("\n");
+  const lineOf = (key: string) => lines.findIndex((l) => l.startsWith(`${key}:`));
+  for (const [n, key] of STATE_KEYS.entries()) {
+    if (!(key in changes) || changes[key] === a[key]) continue;
+    const value = changes[key];
+    const at = lineOf(key);
+    if (value === undefined) {
+      if (at !== -1) lines.splice(at, 1);
+      continue;
+    }
+    const line = `${key}: ${key === "status" ? value : q(value)}`;
+    if (at !== -1) {
+      const old = (lines[at] as string).slice(key.length + 1).trim();
+      const comment = old.slice(stripComment(old).length).trim();
+      lines[at] = comment ? `${line} ${comment}` : line;
+      continue;
+    }
+    // After the closest state key before it, else last.
+    const before = STATE_KEYS.slice(0, n)
+      .map(lineOf)
+      .filter((l) => l !== -1);
+    lines.splice(before.length ? Math.max(...before) + 1 : lines.length, 0, line);
+  }
+  const text = `---\n${lines.join("\n")}\n---\n${body}`;
+  return raw.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text;
+}
+
 /**
  * Set `changes` in `<dir>/annonce.md` as it is NOW: the owner may have edited it while a
  * command waited (a confirmation, up to 15 min for a submission). When it cannot be read
  * any more, the error says what to write: Leboncoin did the action already.
  */
-export function updateAnnonce(dir: string, changes: Partial<Annonce>): void {
-  let a: Annonce;
+export function updateAnnonce(dir: string, changes: Partial<AnnonceState>): void {
+  const file = path.join(dir, ANNONCE_FILENAME);
+  let text: string;
   try {
-    a = parseAnnonce(dir);
+    text = editState(fs.readFileSync(file, "utf8"), parseAnnonce(dir), changes);
   } catch (e) {
     const lines = Object.entries(changes).filter(([, v]) => v !== undefined);
     throw new Error(
       `Leboncoin did it, but annonce.md could not be updated: ${(e as Error).message}. Repair it, then set ${lines.map(([k, v]) => `${k}: ${v}`).join(", ")}`,
     );
   }
-  writeAnnonce(dir, { ...a, ...changes });
+  fs.writeFileSync(file, text);
 }
 
 /* ─────────────────────────── scaffold / list ─────────────────────────── */

@@ -33,7 +33,7 @@ import path from "node:path";
 import type { CDPClient } from "./cdp";
 import { logicalValue } from "./field-match";
 import { logger } from "./logger";
-import { listPhotoFiles, PHOTOS_DIRNAME, parseAnnonce, resolvePhotoPaths, writeAnnonce } from "./markdown";
+import { type AnnonceState, listPhotoFiles, PHOTOS_DIRNAME, parseAnnonce, resolvePhotoPaths, updateAnnonce } from "./markdown";
 import type { FillReport, PublishResult } from "./publish";
 import { WIZARD_REAL_ESTATE as R, DPE_WARNING, RENT_QUESTION, estateAttributes, estateField, isRealEstateCategory, realEstateKind } from "./real-estate";
 import { writeReadiness } from "./readiness";
@@ -1214,26 +1214,24 @@ export function runRecord(annoncesDir: string, slug: string, opts: RecordOptions
     );
   }
   const now = new Date().toISOString();
-  const wasPaused = a.status === "paused";
-  a.leboncoin_url = opts.url;
-  a.leboncoin_id = id;
-  a.status = status;
-  if (status === "published" && !a.published_at) a.published_at = now;
+  const changes: Partial<AnnonceState> = { leboncoin_url: opts.url, leboncoin_id: id, status };
+  if (status === "published" && !a.published_at) changes.published_at = now;
   // Reactivated (paused → published): clear paused_at, like the CDP `reactivate`.
-  if (status === "published" && wasPaused) a.paused_at = undefined;
-  if (given === "renewed") a.renewed_at = now;
-  if (status === "sold" && !a.sold_at) a.sold_at = now;
-  if (status === "paused" && !a.paused_at) a.paused_at = now;
-  if (status === "deleted" && !a.deleted_at) a.deleted_at = now;
-  writeAnnonce(dir, a);
+  if (status === "published" && a.status === "paused") changes.paused_at = undefined;
+  if (given === "renewed") changes.renewed_at = now;
+  if (status === "sold" && !a.sold_at) changes.sold_at = now;
+  if (status === "paused" && !a.paused_at) changes.paused_at = now;
+  if (status === "deleted" && !a.deleted_at) changes.deleted_at = now;
+  updateAnnonce(dir, changes);
+  const after = { ...a, ...changes };
   const handoffRemoved = clearHandoff(dir);
   return {
     slug,
     status,
     leboncoin_id: id,
     leboncoin_url: opts.url,
-    published_at: a.published_at,
-    ...(a.renewed_at ? { renewed_at: a.renewed_at } : {}),
+    published_at: after.published_at,
+    ...(after.renewed_at ? { renewed_at: after.renewed_at } : {}),
     handoffRemoved,
   };
 }
