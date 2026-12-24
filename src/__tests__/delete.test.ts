@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -115,6 +115,25 @@ describe("runDelete", () => {
     expect(res).toMatchObject({ ok: false, reason: "aborted" });
     expect(cdp.clicks).toHaveLength(0);
     expect(parseAnnonce(dir).status).toBe("published");
+  });
+
+  it("keeps what was edited in annonce.md while the command was waiting", async () => {
+    const { dir, root } = setup();
+    const confirm = async () => {
+      writeAnnonce(dir, { ...published, price: 600, description: "Prix baissé, chargeur inclus." });
+      return true;
+    };
+    expect((await runDelete(root, "ad", {}, { connect: async () => site() as never, confirm })).ok).toBe(true);
+    expect(parseAnnonce(dir)).toMatchObject({ status: "deleted", price: 600, description: "Prix baissé, chargeur inclus." });
+  });
+
+  it("says what to write when annonce.md cannot be read any more after the deletion", async () => {
+    const { dir, root } = setup();
+    const confirm = async () => {
+      writeFileSync(join(dir, "annonce.md"), "half written");
+      return true;
+    };
+    await expect(runDelete(root, "ad", {}, { connect: async () => site() as never, confirm })).rejects.toThrow(/status: deleted/);
   });
 
   it("skips the prompt with --yes", async () => {

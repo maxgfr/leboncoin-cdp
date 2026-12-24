@@ -287,6 +287,24 @@ export function writeAnnonce(dir: string, a: Annonce): void {
   fs.writeFileSync(path.join(dir, ANNONCE_FILENAME), serializeAnnonce(a));
 }
 
+/**
+ * Set `changes` in `<dir>/annonce.md` as it is NOW: the owner may have edited it while a
+ * command waited (a confirmation, up to 15 min for a submission). When it cannot be read
+ * any more, the error says what to write: Leboncoin did the action already.
+ */
+export function updateAnnonce(dir: string, changes: Partial<Annonce>): void {
+  let a: Annonce;
+  try {
+    a = parseAnnonce(dir);
+  } catch (e) {
+    const lines = Object.entries(changes).filter(([, v]) => v !== undefined);
+    throw new Error(
+      `Leboncoin did it, but annonce.md could not be updated: ${(e as Error).message}. Repair it, then set ${lines.map(([k, v]) => `${k}: ${v}`).join(", ")}`,
+    );
+  }
+  writeAnnonce(dir, { ...a, ...changes });
+}
+
 /* ─────────────────────────── scaffold / list ─────────────────────────── */
 
 export interface ScaffoldInit {

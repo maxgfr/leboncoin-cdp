@@ -375,6 +375,26 @@ describe("the price on the form", () => {
   });
 });
 
+it("keeps what was edited in annonce.md while it waited for the user to submit", async () => {
+  const { dir, root } = setupDraft();
+  const url = "https://www.leboncoin.fr/ad/informatique/3138258318";
+  const { cdp, state } = liveSite();
+  Object.defineProperty(cdp, "closed", {
+    get: () => {
+      // The user corrects the price in the form and in annonce.md, then submits.
+      if (state.page === "step3" && cdp.url !== url) {
+        writeAnnonce(dir, { ...parseAnnonce(dir), price: 600 });
+        cdp.url = url;
+        cdp.load("<html><body><h1>Votre annonce est en ligne</h1></body></html>");
+      }
+      return false;
+    },
+  });
+  const res = await runPublish(root, "ad", { timeoutSubmitMs: 5_000 }, { connect: async () => cdp as never });
+  expect(res).toMatchObject({ ok: true, leboncoin_id: "3138258318" });
+  expect(parseAnnonce(dir)).toMatchObject({ status: "published", leboncoin_id: "3138258318", price: 600 });
+});
+
 describe("the published ad is ours, or it is not recorded", () => {
   /** After the submission, the tab shows `html` at `url`. */
   function landsOn(url: string, html: string) {

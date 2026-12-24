@@ -32,7 +32,7 @@ import {
   proveOutcome,
   targetOf,
 } from "./manage-actions";
-import { parseAnnonce, writeAnnonce } from "./markdown";
+import { parseAnnonce, updateAnnonce } from "./markdown";
 import { fillForm } from "./publish";
 import { readFormError } from "./readiness";
 import { captureScreenshot } from "./screenshot";
@@ -138,7 +138,7 @@ async function withAd(
 
 /**
  * Click a lifecycle control, confirm if asked, then require PROOF. On proof,
- * `apply` updates the annonce and it is written; otherwise nothing changes.
+ * `changes` are written to annonce.md; otherwise nothing changes.
  */
 async function lifecycle(
   cdp: CDPClient,
@@ -148,7 +148,7 @@ async function lifecycle(
   label: string,
   button: ButtonSelector,
   proof: OutcomeProof,
-  apply: (a: Annonce) => void,
+  changes: () => Partial<Annonce>,
 ): Promise<ManageResult> {
   // Never transition local status when the control wasn't found — that would
   // desync local state from a still-published ad.
@@ -167,8 +167,7 @@ async function lifecycle(
     logger.warn(`${label}: clicked, but Leboncoin showed no confirmation — local status left as "${a.status}". Check ${previewPng ?? "the browser"}.`);
     return { ok: false, reason: "unconfirmed", previewPng };
   }
-  apply(a);
-  writeAnnonce(dir, a);
+  updateAnnonce(dir, changes());
   logger.success(`${label}: confirmed by Leboncoin (${how}).`);
   return { ok: true, proof: how };
 }
@@ -181,10 +180,10 @@ export async function runMarkSold(annoncesDir: string, slug: string, opts: Manag
     deps,
     { allow: ["published", "paused"], button: MANAGE.markSoldButton, confirm: (a) => `Mark "${a.title}" as sold on Leboncoin? [y/N] ` },
     (cdp, a, dir, ad) =>
-      lifecycle(cdp, a, dir, ad, "Mark-sold", MANAGE.markSoldButton, { markers: MANAGE.soldMarkers }, (x) => {
-        x.status = "sold";
-        x.sold_at = new Date().toISOString();
-      }),
+      lifecycle(cdp, a, dir, ad, "Mark-sold", MANAGE.markSoldButton, { markers: MANAGE.soldMarkers }, () => ({
+        status: "sold",
+        sold_at: new Date().toISOString(),
+      })),
   );
 }
 
@@ -219,10 +218,10 @@ export async function runDeactivate(annoncesDir: string, slug: string, opts: Man
     deps,
     { allow: ["published"], button: MANAGE.deactivateButton, confirm: (a) => `Deactivate (pause) "${a.title}"? [y/N] ` },
     (cdp, a, dir, ad) =>
-      lifecycle(cdp, a, dir, ad, "Deactivate", MANAGE.deactivateButton, { markers: MANAGE.pausedMarkers, flippedTo: MANAGE.reactivateButton }, (x) => {
-        x.status = "paused";
-        x.paused_at = new Date().toISOString();
-      }),
+      lifecycle(cdp, a, dir, ad, "Deactivate", MANAGE.deactivateButton, { markers: MANAGE.pausedMarkers, flippedTo: MANAGE.reactivateButton }, () => ({
+        status: "paused",
+        paused_at: new Date().toISOString(),
+      })),
   );
 }
 
@@ -234,10 +233,10 @@ export async function runReactivate(annoncesDir: string, slug: string, opts: Man
     deps,
     { allow: ["paused"], button: MANAGE.reactivateButton, confirm: (a) => `Reactivate "${a.title}"? [y/N] ` },
     (cdp, a, dir, ad) =>
-      lifecycle(cdp, a, dir, ad, "Reactivate", MANAGE.reactivateButton, { markers: MANAGE.reactivatedMarkers, flippedTo: MANAGE.deactivateButton }, (x) => {
-        x.status = "published";
-        x.paused_at = undefined;
-      }),
+      lifecycle(cdp, a, dir, ad, "Reactivate", MANAGE.reactivateButton, { markers: MANAGE.reactivatedMarkers, flippedTo: MANAGE.deactivateButton }, () => ({
+        status: "published",
+        paused_at: undefined,
+      })),
   );
 }
 

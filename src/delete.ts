@@ -18,7 +18,7 @@ import { isOnCaptcha, waitForCaptchaResolution } from "./captcha";
 import { promptYesNo } from "./confirm";
 import { logger } from "./logger";
 import { type ControlPlace, clickManageControl, confirmIfAsked, describePlace, findManageControl, proveOutcome, targetOf } from "./manage-actions";
-import { parseAnnonce, writeAnnonce } from "./markdown";
+import { parseAnnonce, updateAnnonce } from "./markdown";
 import { captureScreenshot } from "./screenshot";
 import { MANAGE } from "./selectors";
 
@@ -111,9 +111,7 @@ export async function runDelete(annoncesDir: string, slug: string, opts: DeleteO
       return { ok: false, reason: "unconfirmed", previewPng };
     }
 
-    a.status = "deleted";
-    a.deleted_at = new Date().toISOString();
-    writeAnnonce(dir, a);
+    updateAnnonce(dir, { status: "deleted", deleted_at: new Date().toISOString() });
     logger.success(`Leboncoin confirmed the deletion of "${slug}" (${proof}) — marked deleted locally.`);
     return { ok: true, proof };
   } finally {

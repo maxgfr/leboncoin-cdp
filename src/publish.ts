@@ -28,7 +28,7 @@ import { estateAttributes, DPE_WARNING, realEstateKind, estateStep, ESTATE_FOOTE
 import { logicalValue, matchFields, normalizeText } from "./field-match";
 import { type FormMap, writeFormMap, introspectForm } from "./form-introspect";
 import { logger } from "./logger";
-import { parseAnnonce, resolvePhotoPaths, writeAnnonce } from "./markdown";
+import { parseAnnonce, resolvePhotoPaths, updateAnnonce } from "./markdown";
 import { type PushReadiness, buildReadiness, readFormError, writeReadiness } from "./readiness";
 import { ShotLog, type ShotRef, captureElement, captureScreenshot, savePageHtml } from "./screenshot";
 import { DEPOSIT, ELEMENT_TARGETS, LOGICAL_FIELDS, type LogicalFieldName } from "./selectors";
@@ -466,11 +466,9 @@ async function drive(cdp: CDPClient, dir: string, a: Annonce, photos: string[], 
   if (opts.screenshot !== false) await shotLog.shot(cdp, "30-confirmation");
   report.shots = shotLog.entries();
 
-  a.status = "published";
-  a.leboncoin_url = published.url;
-  a.leboncoin_id = published.id;
-  a.published_at = new Date().toISOString();
-  writeAnnonce(dir, a);
+  // Without an id, the one a former publication left would be another ad's; one recorded meanwhile stays.
+  const ad = published.id || a.leboncoin_id ? { leboncoin_url: published.url, leboncoin_id: published.id } : {};
+  updateAnnonce(dir, { status: "published", ...ad, published_at: new Date().toISOString() });
   if (published.url) logger.success(`Published: ${published.url}`);
   else {
     const record = shellCommand("leboncoin", "record", a.slug, "--url", "<ad url>");

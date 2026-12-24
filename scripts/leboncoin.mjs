@@ -284,6 +284,18 @@ function serializeAnnonce(a) {
 function writeAnnonce(dir, a) {
   fs.writeFileSync(path.join(dir, ANNONCE_FILENAME), serializeAnnonce(a));
 }
+function updateAnnonce(dir, changes) {
+  let a;
+  try {
+    a = parseAnnonce(dir);
+  } catch (e) {
+    const lines = Object.entries(changes).filter(([, v]) => v !== void 0);
+    throw new Error(
+      `Leboncoin did it, but annonce.md could not be updated: ${e.message}. Repair it, then set ${lines.map(([k, v]) => `${k}: ${v}`).join(", ")}`
+    );
+  }
+  writeAnnonce(dir, { ...a, ...changes });
+}
 function scaffoldAnnonce(dir, init = {}, opts = {}) {
   const file = path.join(dir, ANNONCE_FILENAME);
   if (fs.existsSync(file) && !opts.force) {
@@ -9061,11 +9073,8 @@ async function drive(cdp, dir, a, photos, opts) {
   }
   if (opts.screenshot !== false) await shotLog.shot(cdp, "30-confirmation");
   report.shots = shotLog.entries();
-  a.status = "published";
-  a.leboncoin_url = published.url;
-  a.leboncoin_id = published.id;
-  a.published_at = (/* @__PURE__ */ new Date()).toISOString();
-  writeAnnonce(dir, a);
+  const ad = published.id || a.leboncoin_id ? { leboncoin_url: published.url, leboncoin_id: published.id } : {};
+  updateAnnonce(dir, { status: "published", ...ad, published_at: (/* @__PURE__ */ new Date()).toISOString() });
   if (published.url) logger.success(`Published: ${published.url}`);
   else {
     const record = shellCommand("leboncoin", "record", a.slug, "--url", "<ad url>");
@@ -9666,9 +9675,7 @@ async function runDelete(annoncesDir, slug, opts = {}, deps = {}) {
       logger.warn(`Clicked delete, but Leboncoin showed no proof the ad is gone \u2014 "${slug}" stays "published" locally. Check ${previewPng ?? "the browser"}.`);
       return { ok: false, reason: "unconfirmed", previewPng };
     }
-    a.status = "deleted";
-    a.deleted_at = (/* @__PURE__ */ new Date()).toISOString();
-    writeAnnonce(dir, a);
+    updateAnnonce(dir, { status: "deleted", deleted_at: (/* @__PURE__ */ new Date()).toISOString() });
     logger.success(`Leboncoin confirmed the deletion of "${slug}" (${proof}) \u2014 marked deleted locally.`);
     return { ok: true, proof };
   } finally {
@@ -9744,7 +9751,7 @@ async function withAd(annoncesDir, slug, opts, deps, cfg, stage) {
     cdp.disconnect();
   }
 }
-async function lifecycle(cdp, a, dir, ad, label, button, proof, apply) {
+async function lifecycle(cdp, a, dir, ad, label, button, proof, changes) {
   const before = await clickManageControl(cdp, ad, button, proof);
   if (!before) {
     logger.error(`${label}: no control that is certainly this ad's \u2014 do it manually in \xAB mes annonces \xBB (${MANAGE.listingUrl}).`);
@@ -9760,8 +9767,7 @@ async function lifecycle(cdp, a, dir, ad, label, button, proof, apply) {
     logger.warn(`${label}: clicked, but Leboncoin showed no confirmation \u2014 local status left as "${a.status}". Check ${previewPng ?? "the browser"}.`);
     return { ok: false, reason: "unconfirmed", previewPng };
   }
-  apply(a);
-  writeAnnonce(dir, a);
+  updateAnnonce(dir, changes());
   logger.success(`${label}: confirmed by Leboncoin (${how}).`);
   return { ok: true, proof: how };
 }
@@ -9772,10 +9778,10 @@ async function runMarkSold(annoncesDir, slug, opts = {}, deps = {}) {
     opts,
     deps,
     { allow: ["published", "paused"], button: MANAGE.markSoldButton, confirm: (a) => `Mark "${a.title}" as sold on Leboncoin? [y/N] ` },
-    (cdp, a, dir, ad) => lifecycle(cdp, a, dir, ad, "Mark-sold", MANAGE.markSoldButton, { markers: MANAGE.soldMarkers }, (x) => {
-      x.status = "sold";
-      x.sold_at = (/* @__PURE__ */ new Date()).toISOString();
-    })
+    (cdp, a, dir, ad) => lifecycle(cdp, a, dir, ad, "Mark-sold", MANAGE.markSoldButton, { markers: MANAGE.soldMarkers }, () => ({
+      status: "sold",
+      sold_at: (/* @__PURE__ */ new Date()).toISOString()
+    }))
   );
 }
 async function runRenew(annoncesDir, slug, opts = {}, deps = {}) {
@@ -9807,10 +9813,10 @@ async function runDeactivate(annoncesDir, slug, opts = {}, deps = {}) {
     opts,
     deps,
     { allow: ["published"], button: MANAGE.deactivateButton, confirm: (a) => `Deactivate (pause) "${a.title}"? [y/N] ` },
-    (cdp, a, dir, ad) => lifecycle(cdp, a, dir, ad, "Deactivate", MANAGE.deactivateButton, { markers: MANAGE.pausedMarkers, flippedTo: MANAGE.reactivateButton }, (x) => {
-      x.status = "paused";
-      x.paused_at = (/* @__PURE__ */ new Date()).toISOString();
-    })
+    (cdp, a, dir, ad) => lifecycle(cdp, a, dir, ad, "Deactivate", MANAGE.deactivateButton, { markers: MANAGE.pausedMarkers, flippedTo: MANAGE.reactivateButton }, () => ({
+      status: "paused",
+      paused_at: (/* @__PURE__ */ new Date()).toISOString()
+    }))
   );
 }
 async function runReactivate(annoncesDir, slug, opts = {}, deps = {}) {
@@ -9820,10 +9826,10 @@ async function runReactivate(annoncesDir, slug, opts = {}, deps = {}) {
     opts,
     deps,
     { allow: ["paused"], button: MANAGE.reactivateButton, confirm: (a) => `Reactivate "${a.title}"? [y/N] ` },
-    (cdp, a, dir, ad) => lifecycle(cdp, a, dir, ad, "Reactivate", MANAGE.reactivateButton, { markers: MANAGE.reactivatedMarkers, flippedTo: MANAGE.deactivateButton }, (x) => {
-      x.status = "published";
-      x.paused_at = void 0;
-    })
+    (cdp, a, dir, ad) => lifecycle(cdp, a, dir, ad, "Reactivate", MANAGE.reactivateButton, { markers: MANAGE.reactivatedMarkers, flippedTo: MANAGE.deactivateButton }, () => ({
+      status: "published",
+      paused_at: void 0
+    }))
   );
 }
 async function runEdit(annoncesDir, slug, opts = {}, deps = {}) {

@@ -64,6 +64,17 @@ describe("runMarkSold", () => {
     expect(after.sold_at).toBeTruthy();
   });
 
+  it("keeps what was edited in annonce.md while the command was waiting", async () => {
+    const { dir, root } = setup();
+    const confirm = async () => {
+      writeAnnonce(dir, { ...parseAnnonce(dir), price: 600 });
+      return true;
+    };
+    const cdp = site("Marquer comme vendu", messagePage("Votre annonce a été marquée comme vendue."));
+    expect((await runMarkSold(root, "ad", {}, { connect: async () => cdp as never, confirm })).ok).toBe(true);
+    expect(parseAnnonce(dir)).toMatchObject({ status: "sold", price: 600 });
+  });
+
   it("does NOT change the status without proof (unconfirmed)", async () => {
     const { dir, root } = setup();
     const cdp = site("Marquer comme vendu", adPage({ controls: ["Modifier", "Marquer comme vendu"] }));
