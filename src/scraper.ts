@@ -21,7 +21,7 @@ import { waitForPageReady } from "./browser";
 import { isOnCaptcha, waitForCaptchaResolution } from "./captcha";
 import type { CDPClient } from "./cdp";
 import { config } from "./config";
-import { type SearchPayload, findAdPayload, findSearchPayload, processAdData, processSearchData } from "./exploit";
+import { type RawAd, type SearchPayload, findAdPayload, findSearchPayload, processAdData, processSearchData } from "./exploit";
 import { logger } from "./logger";
 import { JsonSniffer, type PayloadSource, adFromSnapshot, categoryIdFromSnapshot, readPageSnapshot, searchFromSnapshot } from "./page-payload";
 import { type NormalizedSearch, buildQueryString } from "./query";
@@ -215,6 +215,13 @@ export async function scrapeAllSearchPages(cdp: CDPClient, search: NormalizedSea
   return { ads: allAds, failed, buildId, query, source: first.source, rawFirstPage: payload };
 }
 
+/** The ad `raw` holds, checked against the URL it was asked for: the page of a removed ad shows similar ones. */
+function requestedAd(raw: RawAd | undefined | null, url: string): RawAd | null {
+  const wanted = url.match(/\/(\d+)(?:\.htm)?(?:[?#]|$)/)?.[1];
+  if (raw && wanted && String(raw.list_id) !== wanted) throw new Error(`OTHER_AD: asked for ${wanted}, the site answered with ${raw.list_id}`);
+  return raw ?? null;
+}
+
 /** Scrape individual ad detail pages (data route, else the ad page itself). */
 export async function scrapeAdDetails(cdp: CDPClient, urls: string[], buildId: string): Promise<{ success: Ad[]; failed: FailedPage[] }> {
   logger.startTask(`Scraping ${urls.length} ad details`);
@@ -228,15 +235,15 @@ export async function scrapeAdDetails(cdp: CDPClient, urls: string[], buildId: s
 
     try {
       const urlPath = url.replace(/^https?:\/\/[^/]+/, "");
-      const raw = buildId ? findAdPayload(await fetchAdDataRoute(cdp, buildId, urlPath)) : null;
+      const raw = buildId ? requestedAd(findAdPayload(await fetchAdDataRoute(cdp, buildId, urlPath)), url) : null;
       if (raw) {
         result.success.push(processAdData(raw));
       } else {
         // No data route (or no ad in it): read the ad page itself.
         await navigateWithCaptchaHandling(cdp, url);
-        const found = adFromSnapshot(await readPageSnapshot(cdp));
+        const found = requestedAd(adFromSnapshot(await readPageSnapshot(cdp))?.ad, url);
         if (!found) throw new Error("NO_AD_DATA");
-        result.success.push(processAdData(found.ad));
+        result.success.push(processAdData(found));
       }
     } catch (error: any) {
       if ((error.message?.includes("BLOCKED") || error.message?.includes("CAPTCHA")) && !retried.has(i)) {

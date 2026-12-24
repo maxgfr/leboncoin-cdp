@@ -226,6 +226,23 @@ describe("a partial scrape is not a success", () => {
     expect(() => readFileSync(join(out, "failed_s.json"))).toThrow();
   });
 
+  it("scrape --with-details: another ad's details, or an ad without a URL, are failures", async () => {
+    const out = join(root, "out");
+    mkdirSync(out);
+    const page = search([1000001, 1000002], 2).replace("https://www.leboncoin.fr/ad/x/1000002", "").replace('"buildId":"b1",', "");
+    state.cdp = new DomCDP(page, {
+      url: "https://www.leboncoin.fr/recherche?text=x",
+      // The ad is gone: its page only holds a similar one.
+      onNavigate: () =>
+        `<html><body><script type="application/json">${JSON.stringify({ similar: { list_id: 7654321, subject: "Autre" } })}</script></body></html>`,
+    });
+    const r = await run("scrape", "-q", "text=x", "-o", "s", "-d", "--output-dir", out);
+    expect(r.code).toBe(2);
+    expect(JSON.parse(readFileSync(join(out, "details_s.json"), "utf8"))).toEqual([]);
+    const failed = JSON.parse(readFileSync(join(out, "failed_s.json"), "utf8")) as { url: string; error: string }[];
+    expect(failed.map((f) => f.error).join("\n")).toMatch(/1000002[\s\S]*7654321|7654321[\s\S]*1000002/);
+  });
+
   it("scrape --with-details: a search without results does not leave the details of the last one", async () => {
     const out = join(root, "out");
     mkdirSync(out);

@@ -5930,6 +5930,11 @@ async function scrapeAllSearchPages(cdp, search) {
   logger.endTask();
   return { ads: allAds, failed, buildId, query, source: first.source, rawFirstPage: payload };
 }
+function requestedAd(raw, url) {
+  const wanted = url.match(/\/(\d+)(?:\.htm)?(?:[?#]|$)/)?.[1];
+  if (raw && wanted && String(raw.list_id) !== wanted) throw new Error(`OTHER_AD: asked for ${wanted}, the site answered with ${raw.list_id}`);
+  return raw ?? null;
+}
 async function scrapeAdDetails(cdp, urls, buildId) {
   logger.startTask(`Scraping ${urls.length} ad details`);
   const result = { success: [], failed: [] };
@@ -5939,14 +5944,14 @@ async function scrapeAdDetails(cdp, urls, buildId) {
     const url = urls[i];
     try {
       const urlPath = url.replace(/^https?:\/\/[^/]+/, "");
-      const raw = buildId ? findAdPayload(await fetchAdDataRoute(cdp, buildId, urlPath)) : null;
+      const raw = buildId ? requestedAd(findAdPayload(await fetchAdDataRoute(cdp, buildId, urlPath)), url) : null;
       if (raw) {
         result.success.push(processAdData(raw));
       } else {
         await navigateWithCaptchaHandling(cdp, url);
-        const found = adFromSnapshot(await readPageSnapshot(cdp));
+        const found = requestedAd(adFromSnapshot(await readPageSnapshot(cdp))?.ad, url);
         if (!found) throw new Error("NO_AD_DATA");
-        result.success.push(processAdData(found.ad));
+        result.success.push(processAdData(found));
       }
     } catch (error) {
       if ((error.message?.includes("BLOCKED") || error.message?.includes("CAPTCHA")) && !retried.has(i)) {
