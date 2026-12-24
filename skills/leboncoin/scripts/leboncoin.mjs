@@ -7774,9 +7774,10 @@ function runRecord(annoncesDir, slug, opts) {
   const id = parseAdUrl(opts.url);
   const dir = path8.join(annoncesDir, slug);
   const a = parseAnnonce(dir);
-  if (a.leboncoin_id && a.leboncoin_id !== id && (a.status === "published" || a.status === "paused" || given !== "published")) {
+  const known = a.leboncoin_id ?? (a.leboncoin_url ? adIdFromUrl(a.leboncoin_url) : null);
+  if (known && known !== id && (a.status === "published" || a.status === "paused" || given !== "published")) {
     throw new Error(
-      `annonce "${slug}" is ad ${a.leboncoin_id}, but this URL is ad ${id}: nothing was recorded. If annonce.md points at the wrong ad, correct leboncoin_id and leboncoin_url there first`
+      `annonce "${slug}" is ad ${known}, but this URL is ad ${id}: nothing was recorded. If annonce.md points at the wrong ad, correct leboncoin_id and leboncoin_url there first`
     );
   }
   const now = (/* @__PURE__ */ new Date()).toISOString();

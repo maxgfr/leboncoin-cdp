@@ -167,6 +167,16 @@ describe("record keeps the identity of the listing", () => {
   });
 });
 
+it("record also refuses it when annonce.md only has the URL", async () => {
+  publishExample();
+  writeFileSync(join(root, "a", "annonce.md"), markdown().replace(/^leboncoin_id: .*\n/m, ""));
+  const before = markdown();
+  const r = await run("record", "a", "--url", "https://www.leboncoin.fr/ad/ordinateurs/7654321", "--status", "sold");
+  expect(r.code).toBe(1);
+  expect(markdown()).toBe(before);
+  expect((await run("record", "a", "--url", AD_URL, "--status", "sold")).code).toBe(0);
+});
+
 describe("a partial scrape is not a success", () => {
   const search = (ids: number[], total: number) =>
     `<html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
