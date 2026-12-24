@@ -239,15 +239,24 @@ async function linkedAdIds(cdp: CDPClient): Promise<Set<string>> {
   return new Set((await adLinks(cdp)).map((l) => adIdFromUrl(l.url)).filter((id): id is string => !!id));
 }
 
+/** What a link may say around our title. « Coque pour <title> » is somebody else's ad. */
+const AROUND_TITLE = new Set("a acceder annonce consulter decouvrir en l la le ligne ma mon notre titre voici voir votre".split(" "));
+
 /**
  * The ad this deposit created, when the page proves it: its own page (our title, or
  * « votre annonce est en ligne »), or the confirmation page. There, only a link that
- * carries our title gives the id: the page also shows other people's ads. `{}` =
+ * says our title, and no longer one, gives the id: the page also shows other people's ads. `{}` =
  * published, address unknown. Null = no proof (another ad's page is not one).
  */
 async function publishedAd(cdp: CDPClient, title: string, seen: Set<string>): Promise<{ url?: string; id?: string } | null> {
   const own = normalizeText(title);
   const names = (text: string) => !!own && ` ${normalizeText(text)} `.includes(` ${own} `);
+  const isTitle = (text: string) =>
+    names(text) &&
+    ` ${normalizeText(text)} `
+      .replace(` ${own} `, " ")
+      .split(" ")
+      .every((w) => !w || AROUND_TITLE.has(w));
   const href = await currentUrl(cdp);
   const id = adIdFromUrl(href);
   if (id) {
@@ -259,7 +268,7 @@ async function publishedAd(cdp: CDPClient, title: string, seen: Set<string>): Pr
   const linkedToUs = new Map<string, string>();
   for (const l of await adLinks(cdp)) {
     const linked = adIdFromUrl(l.url);
-    if (linked && !seen.has(linked) && names(l.text)) linkedToUs.set(linked, l.url);
+    if (linked && !seen.has(linked) && l.texts.some(isTitle)) linkedToUs.set(linked, l.url);
   }
   const [only] = linkedToUs;
   return linkedToUs.size === 1 && only ? { id: only[0], url: only[1] } : {};

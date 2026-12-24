@@ -6511,7 +6511,8 @@ async function adLinks(cdp) {
     `(() => Array.from(document.querySelectorAll('a[href*="/ad/"]')).map((a) => {
         const card = a.closest('li, article, [role="listitem"], [role="article"]');
         const own = card && new Set(Array.from(card.querySelectorAll('a[href*="/ad/"]')).map((x) => x.href)).size === 1 ? card : a;
-        return { url: a.href, text: ((own.innerText || own.textContent || '') + ' ' + (a.getAttribute('aria-label') || '')).slice(0, 600) };
+        const leaves = Array.from(own.querySelectorAll('*')).filter((e) => !e.children.length).concat(a);
+        return { url: a.href, texts: leaves.map((e) => e.innerText || e.textContent || '').concat(a.getAttribute('aria-label') || '').filter((t) => t.trim()).map((t) => t.slice(0, 600)) };
       }))()`,
     false
   ).catch(() => []);
@@ -8899,6 +8900,7 @@ async function linkedAdIds(cdp) {
 async function publishedAd(cdp, title, seen) {
   const own = normalizeText(title);
   const names = (text) => !!own && ` ${normalizeText(text)} `.includes(` ${own} `);
+  const isTitle = (text) => names(text) && ` ${normalizeText(text)} `.replace(` ${own} `, " ").split(" ").every((w) => !w || AROUND_TITLE.has(w));
   const href = await currentUrl(cdp);
   const id = adIdFromUrl(href);
   if (id) {
@@ -8910,7 +8912,7 @@ async function publishedAd(cdp, title, seen) {
   const linkedToUs = /* @__PURE__ */ new Map();
   for (const l of await adLinks(cdp)) {
     const linked = adIdFromUrl(l.url);
-    if (linked && !seen.has(linked) && names(l.text)) linkedToUs.set(linked, l.url);
+    if (linked && !seen.has(linked) && l.texts.some(isTitle)) linkedToUs.set(linked, l.url);
   }
   const [only] = linkedToUs;
   return linkedToUs.size === 1 && only ? { id: only[0], url: only[1] } : {};
@@ -9083,7 +9085,7 @@ async function drive(cdp, dir, a, photos, opts) {
   }
   return { ok: true, leboncoin_id: published.id, leboncoin_url: published.url, report };
 }
-var DEFAULT_SUBMIT_TIMEOUT_MS, REPORTED_FIELDS, ADDRESS_MISSING;
+var DEFAULT_SUBMIT_TIMEOUT_MS, REPORTED_FIELDS, ADDRESS_MISSING, AROUND_TITLE;
 var init_publish = __esm({
   "src/publish.ts"() {
     "use strict";
@@ -9114,6 +9116,7 @@ var init_publish = __esm({
       ["shipping", "shipping", false]
     ];
     ADDRESS_MISSING = "address (missing in annonce \u2014 Leboncoin needs the full street address: number, street, city, picked among its suggestions; ask the user and write it as `address:` in annonce.md \u2014 never invent it, never use \xAB G\xE9olocaliser ma position \xBB)";
+    AROUND_TITLE = new Set("a acceder annonce consulter decouvrir en l la le ligne ma mon notre titre voici voir votre".split(" "));
   }
 });
 

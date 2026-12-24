@@ -384,14 +384,15 @@ export async function currentUrl(cdp: CDPClient): Promise<string> {
   return cdp.evaluate<string>("location.href", false).catch(() => "");
 }
 
-/** Every ad the page links to, with the text of its card (the link itself when it stands alone). */
-export async function adLinks(cdp: CDPClient): Promise<{ url: string; text: string }[]> {
+/** Every ad the page links to, with each text of its card (of the link itself when it stands alone). */
+export async function adLinks(cdp: CDPClient): Promise<{ url: string; texts: string[] }[]> {
   const links = await cdp
-    .evaluate<{ url: string; text: string }[]>(
+    .evaluate<{ url: string; texts: string[] }[]>(
       `(() => Array.from(document.querySelectorAll('a[href*="/ad/"]')).map((a) => {
         const card = a.closest('li, article, [role="listitem"], [role="article"]');
         const own = card && new Set(Array.from(card.querySelectorAll('a[href*="/ad/"]')).map((x) => x.href)).size === 1 ? card : a;
-        return { url: a.href, text: ((own.innerText || own.textContent || '') + ' ' + (a.getAttribute('aria-label') || '')).slice(0, 600) };
+        const leaves = Array.from(own.querySelectorAll('*')).filter((e) => !e.children.length).concat(a);
+        return { url: a.href, texts: leaves.map((e) => e.innerText || e.textContent || '').concat(a.getAttribute('aria-label') || '').filter((t) => t.trim()).map((t) => t.slice(0, 600)) };
       }))()`,
       false,
     )

@@ -424,6 +424,31 @@ describe("the published ad is ours, or it is not recorded", () => {
     expect(parseAnnonce(dir).leboncoin_id).toBe("3138258318");
   });
 
+  it("does not take a longer title that contains ours", async () => {
+    const { dir, root } = setupDraft();
+    const { cdp } = landsOn(
+      CONFIRMATION,
+      `<html><body><h1>Merci !</h1><ul><li><a href="/ad/accessoires/7654321"><span>Coque pour ${draft.title} Pro</span><span>15 €</span></a></li></ul></body></html>`,
+    );
+    const res = await runPublish(root, "ad", { yes: true, timeoutSubmitMs: 5_000 }, { connect: async () => cdp as never });
+    expect(res.ok).toBe(true);
+    expect(parseAnnonce(dir)).toMatchObject({ status: "published", leboncoin_id: undefined });
+  });
+
+  it("knows our card or our link whatever else they say", async () => {
+    for (const card of [
+      `<a href="/ad/ordinateurs/3138258318"><p>${draft.title}</p><p>650 €</p><p>Paris 75012</p></a>`,
+      `<a href="/ad/ordinateurs/3138258318">Voir votre annonce « ${draft.title} »</a>`,
+      `<h3>${draft.title}</h3><a href="/ad/ordinateurs/3138258318">Voir</a>`,
+      `<a href="/ad/ordinateurs/3138258318" aria-label="Voir l'annonce : ${draft.title}"><img alt=""></a>`,
+    ]) {
+      const { dir, root } = setupDraft();
+      const { cdp } = landsOn(CONFIRMATION, `<html><body><h1>Merci !</h1><ul><li>${card}</li></ul></body></html>`);
+      await runPublish(root, "ad", { yes: true, timeoutSubmitMs: 5_000 }, { connect: async () => cdp as never });
+      expect(parseAnnonce(dir).leboncoin_id, card).toBe("3138258318");
+    }
+  });
+
   it("records no id when the confirmation page only links other ads", async () => {
     const { dir, root } = setupDraft();
     const { cdp } = landsOn(CONFIRMATION, '<html><body><h1>Merci !</h1><a href="/ad/velos/7654321">Vélo de course</a></body></html>');
