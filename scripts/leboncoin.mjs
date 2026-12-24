@@ -6046,16 +6046,18 @@ async function runScrape(args) {
       const ads = JSON.parse(fs3.readFileSync(resultsPath, "utf8"));
       results = ads.length;
       const urls = ads.map((ad) => ad.url).filter(Boolean);
+      for (const ad of ads) if (!ad.url) failed.push({ url: "", error: `ad ${ad.list_id} has no URL: its details were not read` });
+      const detailsPath = `${config.output.directory}/details_${outputName}.json`;
       if (urls.length > 0) {
         if (!buildId) buildId = (await readPageSnapshot(cdp)).buildId ?? "";
         if (!buildId) logger.warn("No Next.js buildId on the page \u2014 reading each ad page directly.");
         const details = await scrapeAdDetails(cdp, urls, buildId);
-        const detailsPath = `${config.output.directory}/details_${outputName}.json`;
         fs3.writeFileSync(detailsPath, JSON.stringify(details.success, null, 2));
         logger.success(`Saved ${details.success.length} ad details to ${detailsPath}`);
         detailCount = details.success.length;
         failed.push(...details.failed);
       } else {
+        fs3.writeFileSync(detailsPath, "[]");
         logger.warn("No URLs found in results file");
       }
     }

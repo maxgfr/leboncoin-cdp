@@ -226,6 +226,16 @@ describe("a partial scrape is not a success", () => {
     expect(() => readFileSync(join(out, "failed_s.json"))).toThrow();
   });
 
+  it("scrape --with-details: a search without results does not leave the details of the last one", async () => {
+    const out = join(root, "out");
+    mkdirSync(out);
+    writeFileSync(join(out, "details_s.json"), '[{"list_id":1}]');
+    writeFileSync(join(out, "s.json"), "[]");
+    state.cdp = new DomCDP(search([], 0));
+    expect((await run("scrape", "-q", "text=x", "-o", "s", "--details-only", "--output-dir", out)).code).toBe(0);
+    expect(JSON.parse(readFileSync(join(out, "details_s.json"), "utf8"))).toEqual([]);
+  });
+
   it("comparables: same, and an ad without details keeps its search data", async () => {
     state.cdp = brokenSite(2);
     const r = await run("comparables", "a", "--with-details", "--json");

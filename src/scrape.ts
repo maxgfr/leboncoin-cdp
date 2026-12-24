@@ -121,6 +121,8 @@ export async function runScrape(args: ScrapeOptions): Promise<ScrapeResult> {
       const ads: Ad[] = JSON.parse(fs.readFileSync(resultsPath, "utf8"));
       results = ads.length;
       const urls = ads.map((ad) => ad.url).filter(Boolean);
+      for (const ad of ads) if (!ad.url) failed.push({ url: "", error: `ad ${ad.list_id} has no URL: its details were not read` });
+      const detailsPath = `${config.output.directory}/details_${outputName}.json`;
 
       if (urls.length > 0) {
         // --details-only: take the buildId from the current page when it has one.
@@ -129,12 +131,13 @@ export async function runScrape(args: ScrapeOptions): Promise<ScrapeResult> {
         if (!buildId) logger.warn("No Next.js buildId on the page — reading each ad page directly.");
 
         const details = await scrapeAdDetails(cdp, urls, buildId);
-        const detailsPath = `${config.output.directory}/details_${outputName}.json`;
         fs.writeFileSync(detailsPath, JSON.stringify(details.success, null, 2));
         logger.success(`Saved ${details.success.length} ad details to ${detailsPath}`);
         detailCount = details.success.length;
         failed.push(...details.failed);
       } else {
+        // The details of an earlier search under the same name would pass for this one's.
+        fs.writeFileSync(detailsPath, "[]");
         logger.warn("No URLs found in results file");
       }
     }
