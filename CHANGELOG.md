@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.7.7](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.6...v1.7.7) (2026-12-24)
+
+
+### Bug Fixes
+
+* do not confirm a dialog about an ad whose title starts with ours ([9711c16](https://github.com/maxgfr/leboncoin-cdp/commit/9711c16739cccf174d7ac2216c490c5f29904180))
+* do not read another exemption as « Non soumis au DPE » ([743eb00](https://github.com/maxgfr/leboncoin-cdp/commit/743eb006adb40bea2361485482ec894d67583c0a))
+* do not record an ad whose title only contains ours ([c11e8a2](https://github.com/maxgfr/leboncoin-cdp/commit/c11e8a23ec4c3668612306d08a22c3590dfe33cb))
+* keep the edits made to annonce.md while a command waits ([c27e36b](https://github.com/maxgfr/leboncoin-cdp/commit/c27e36bbd6c643646b2afea7c176d66c6a0967af))
+* **record:** refuse another ad when annonce.md only has a URL ([3c4b31e](https://github.com/maxgfr/leboncoin-cdp/commit/3c4b31ef976eae4fa4db20b43a0fed9d74210ec9))
+* refuse a known key written in another case ([4de7099](https://github.com/maxgfr/leboncoin-cdp/commit/4de7099662cc76fe16e09afcffdd5dadbd72b66a))
+* **scrape:** apply --rate-limit 0 ([d9e046e](https://github.com/maxgfr/leboncoin-cdp/commit/d9e046e88fa18139c19303b44188eb5beb40cf7b))
+* **scrape:** do not take another ad's details for the one asked for ([723f2c9](https://github.com/maxgfr/leboncoin-cdp/commit/723f2c9fdeaa1246bbf716dc07f2938b38727e2a))
+* **scrape:** report ads without a URL and replace old details ([924c200](https://github.com/maxgfr/leboncoin-cdp/commit/924c200a406d4ce8e1eb96b8afdaec09c1a07220))
+
 ## [1.7.6](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.5...v1.7.6) (2026-12-22)
 
 
