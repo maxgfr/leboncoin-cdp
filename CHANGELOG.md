@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here, generated automatically from the [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://github.com/semantic-release/semantic-release).
 
+## [1.7.8](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.7...v1.7.8) (2026-12-24)
+
+
+### Bug Fixes
+
+* keep the comments of annonce.md when its state is written back ([15c63fc](https://github.com/maxgfr/leboncoin-cdp/commit/15c63fcb65b5db4720f0b7f7facefed89119994a))
+* **scrape:** make --retries read a failed page again ([965eac1](https://github.com/maxgfr/leboncoin-cdp/commit/965eac10642d136ebb61007c10b99e9b1b644cdf))
+
 ## [1.7.7](https://github.com/maxgfr/leboncoin-cdp/compare/v1.7.6...v1.7.7) (2026-12-24)
 
 

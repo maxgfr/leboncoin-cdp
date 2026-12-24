@@ -10046,7 +10046,7 @@ init_shell();
 init_validate();
 
 // src/types.ts
-var VERSION = "1.7.7";
+var VERSION = "1.7.8";
 
 // src/cli.ts
 var HELP = `leboncoin v${VERSION}
