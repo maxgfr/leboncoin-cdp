@@ -290,6 +290,23 @@ describe("a DPE exemption is the owner's choice", () => {
     });
   }
 
+  it("another exemption in annonce.md is not this one", async () => {
+    const { cdp, state } = prefilled(PREFILLED[5]?.[1] as string);
+    const { root } = setup({ attributes: { ...sale.attributes, "Taxe foncière": "Exempté" } });
+    const res = await runPublish(root, "ex", { yes: true, timeoutSubmitMs: 5 }, { connect: async () => cdp as never });
+    expect(state.submitted).toBe(0);
+    expect(res.report?.wizard?.error).toMatch(/exemption is the owner's to choose/);
+  });
+
+  it("goes through when annonce.md says it under another name", async () => {
+    for (const attributes of [{ "Mon bien n'est pas soumis au DPE": "oui" }, { Diagnostics: "Non soumis au DPE" }, { Diagnostics: "Exempté" }]) {
+      const { cdp, state } = prefilled(PREFILLED[5]?.[1] as string);
+      const { root } = setup({ attributes: { ...sale.attributes, ...attributes } });
+      await runPublish(root, "ex", { yes: true, timeoutSubmitMs: 100 }, { connect: async () => cdp as never });
+      expect(state.submitted, JSON.stringify(attributes)).toBe(1);
+    }
+  });
+
   it("goes through when annonce.md says it", async () => {
     const { cdp, state } = prefilled(PREFILLED[0]?.[1] as string);
     const { root } = setup({ attributes: { ...sale.attributes, "Classe énergie": "Non soumis au DPE" } });

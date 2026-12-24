@@ -6653,11 +6653,12 @@ function estateAttributes(attrs, kind) {
 function isExemption(text) {
   return EXEMPTION.test(normalizeText(text));
 }
-function exemptionChosen(attrs = {}) {
+function exemptionChosen(attrs = {}, shown = R.noDpe) {
   const { values, invalid } = estateAttributes(attrs, "sale");
   if (invalid) return false;
+  const dpe = ABOUT_DPE.test(normalizeText(shown));
   return Object.entries(values).some(
-    ([key, value]) => isDpe(key) ? value === R.noDpe : isExemption(key) ? /^(true|1|oui|yes|on)$/i.test(value) : isExemption(value)
+    ([key, value]) => dpe && !ABOUT_DPE.test(normalizeText(`${key} ${value}`)) ? false : isDpe(key) ? value === R.noDpe : isExemption(key) ? /^(true|1|oui|yes|on)$/i.test(value) : isExemption(value)
   );
 }
 async function shownExemptions(cdp) {
@@ -6699,8 +6700,7 @@ async function shownExemptions(cdp) {
   return Array.isArray(found) ? found : [];
 }
 async function unchosenExemption(cdp, attrs) {
-  if (exemptionChosen(attrs)) return null;
-  return (await shownExemptions(cdp))[0] ?? null;
+  return (await shownExemptions(cdp)).find((shown) => !exemptionChosen(attrs, shown)) ?? null;
 }
 function gradeMismatch(map, values, edit) {
   for (const f of map.fields) {
@@ -6725,7 +6725,7 @@ function ambiguousRent(map) {
   const fields = map.fields.filter((f) => f.type === "text" || f.type === "combobox");
   return fields.filter(isRentField).length > 1 || map.fields.some((f) => [f.label, f.name, f.rhfName, f.placeholder].some((s) => /\b(charges?|provisions?|cc|hc|prix de vente)\b/.test(normalizeText(s))));
 }
-var REAL_ESTATE_CATEGORIES, ESTATE_FOOTER, WIZARD_REAL_ESTATE, R, RENT_QUESTION, DPE_WARNING, EXEMPTION, exemptionError;
+var REAL_ESTATE_CATEGORIES, ESTATE_FOOTER, WIZARD_REAL_ESTATE, R, RENT_QUESTION, DPE_WARNING, EXEMPTION, ABOUT_DPE, exemptionError;
 var init_real_estate = __esm({
   "src/real-estate.ts"() {
     "use strict";
@@ -6762,6 +6762,7 @@ var init_real_estate = __esm({
     RENT_QUESTION = "Ask the user which rent amount to enter and whether it includes charges. Never calculate a split.";
     DPE_WARNING = "DPE pending or invalid: leave both empty and tell the user. Never infer \xAB Non soumis au DPE \xBB.";
     EXEMPTION = /\b(?:non|pas) soumise?s?\b|\bexempt(?:e|s|es|ion|ions)?\b|\bdispensee?s?\b/;
+    ABOUT_DPE = /\b(?:dpe|ges|diagnostics?|energ[a-z]*)\b/;
     exemptionError = (shown) => `the form says \xAB ${shown} \xBB and annonce.md does not: this legal exemption is the owner's to choose. Ask, then either set \xAB ${R.energy}: ${R.noDpe} \xBB under attributes: or enter the real grades`;
   }
 });

@@ -105,12 +105,25 @@ export function isExemption(text?: string | null): boolean {
   return EXEMPTION.test(normalizeText(text));
 }
 
-/** Did the owner write the exemption in annonce.md? Pending or contradictory diagnostics are not a choice. */
-export function exemptionChosen(attrs: Record<string, string> = {}): boolean {
+/** Is this about the energy diagnostics, and not about a tax or a rent cap one can be exempt from too? */
+const ABOUT_DPE = /\b(?:dpe|ges|diagnostics?|energ[a-z]*)\b/;
+
+/**
+ * Did the owner write the exemption the form shows in annonce.md? Pending or contradictory
+ * diagnostics are not a choice, nor is another exemption (« Taxe foncière: Exempté »).
+ */
+export function exemptionChosen(attrs: Record<string, string> = {}, shown = R.noDpe as string): boolean {
   const { values, invalid } = estateAttributes(attrs, "sale");
   if (invalid) return false;
+  const dpe = ABOUT_DPE.test(normalizeText(shown));
   return Object.entries(values).some(([key, value]) =>
-    isDpe(key) ? value === R.noDpe : isExemption(key) ? /^(true|1|oui|yes|on)$/i.test(value) : isExemption(value),
+    dpe && !ABOUT_DPE.test(normalizeText(`${key} ${value}`))
+      ? false
+      : isDpe(key)
+        ? value === R.noDpe
+        : isExemption(key)
+          ? /^(true|1|oui|yes|on)$/i.test(value)
+          : isExemption(value),
   );
 }
 
@@ -165,8 +178,7 @@ export const exemptionError = (shown: string): string =>
 
 /** The exemption the form holds that the owner never chose, or null. Never cleared for them: they decide. */
 export async function unchosenExemption(cdp: CDPClient, attrs: Record<string, string> | undefined): Promise<string | null> {
-  if (exemptionChosen(attrs)) return null;
-  return (await shownExemptions(cdp))[0] ?? null;
+  return (await shownExemptions(cdp)).find((shown) => !exemptionChosen(attrs, shown)) ?? null;
 }
 
 /** A DPE / GES grade on the form that is not the one in annonce.md (absent there = nobody chose it, except on an ad already online). */
