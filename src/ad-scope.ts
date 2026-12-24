@@ -186,6 +186,8 @@ function scopeJs(target: AdTarget): string {
     if (links.some((l) => l.id !== ID && el.contains(l.el))) return true;
     const text = raw(el);
     const t = norm(text);
+    // « iPhone 15 Pro » contains « iPhone 15 »: the longer name is the one the text uses.
+    if (!has(t, ID) && before.others.some((o) => has(t, o) && before.own.some((w) => has(o, w)))) return true;
     if (before.own.some((o) => has(t, o)) || has(t, ID)) return false;
     if (before.others.some((o) => has(t, o))) return true;
     const labels = controls(el).flatMap(names);

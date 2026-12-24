@@ -121,6 +121,18 @@ describe("delete acts on the targeted listing only", () => {
     expect(parseAnnonce(dir).status).toBe("published");
   });
 
+  it("does not confirm a dialog about another listing whose title starts with ours", async () => {
+    const { dir, root } = setup();
+    const longer: Card = { id: OTHER, title: `${published.title} 16 Go`, controls: ["Supprimer"] };
+    const cards = [longer, ours("Supprimer")];
+    const { hits, deps } = site(adPage(""), listing(cards), (_label, where) =>
+      where === ID ? listing(cards, dialog(`Voulez-vous supprimer « ${longer.title} » ?`)) : undefined,
+    );
+    expect((await runDelete(root, "ad", { yes: true }, deps)).reason).toBe("unconfirmed");
+    expect(hits).toEqual([`Supprimer@${ID}`]);
+    expect(parseAnnonce(dir).status).toBe("published");
+  });
+
   it("does not confirm a dialog that was already open before its click", async () => {
     const { root } = setup();
     const cards = [theirs("Supprimer"), ours("Supprimer")];
