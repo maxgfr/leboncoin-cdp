@@ -139,6 +139,8 @@ function parseFrontmatter(fm) {
     const m = line.match(/^([A-Za-z_][\w-]*):(.*)$/);
     if (!m) return bad(i, "unsupported syntax, expected `key: value`");
     const key = m[1];
+    const known = KEYS.find((k) => k === key.toLowerCase());
+    if (known && known !== key) bad(i, `\`${key}\` must be written \`${known}\``);
     if (key in out) bad(i, `\`${key}\` is set twice`);
     const rest = stripComment(m[2] ?? "");
     const at = i++;
@@ -365,7 +367,7 @@ function listAnnonces(root) {
   }
   return out;
 }
-var ANNONCE_FILENAME, PHOTOS_DIRNAME, PLACEHOLDER_BODY, PHOTO_EXTS, STATUSES, isCommentLine;
+var ANNONCE_FILENAME, PHOTOS_DIRNAME, PLACEHOLDER_BODY, PHOTO_EXTS, STATUSES, KEYS, isCommentLine;
 var init_markdown = __esm({
   "src/markdown.ts"() {
     "use strict";
@@ -375,6 +377,26 @@ var init_markdown = __esm({
     PLACEHOLDER_BODY = "<!-- D\xE9cris ton article ici (\xE9tat, d\xE9tails, raison de la vente\u2026). L'IA am\xE9liorera ce texte. -->";
     PHOTO_EXTS = /* @__PURE__ */ new Set([".jpg", ".jpeg", ".png", ".webp"]);
     STATUSES = ["draft", "published", "deleted", "sold", "paused"];
+    KEYS = [
+      "title",
+      "category",
+      "price",
+      "zipcode",
+      "city",
+      "address",
+      "condition",
+      "shipping",
+      "attributes",
+      "photos",
+      "status",
+      "leboncoin_id",
+      "leboncoin_url",
+      "published_at",
+      "deleted_at",
+      "sold_at",
+      "paused_at",
+      "renewed_at"
+    ];
     isCommentLine = (l) => l.trimStart().startsWith("#");
   }
 });

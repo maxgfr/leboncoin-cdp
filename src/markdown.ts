@@ -26,6 +26,28 @@ export const PLACEHOLDER_BODY = "<!-- Décris ton article ici (état, détails, 
 const PHOTO_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 export const STATUSES: AnnonceStatus[] = ["draft", "published", "deleted", "sold", "paused"];
 
+/** Every key annonce.md can hold. */
+const KEYS = [
+  "title",
+  "category",
+  "price",
+  "zipcode",
+  "city",
+  "address",
+  "condition",
+  "shipping",
+  "attributes",
+  "photos",
+  "status",
+  "leboncoin_id",
+  "leboncoin_url",
+  "published_at",
+  "deleted_at",
+  "sold_at",
+  "paused_at",
+  "renewed_at",
+];
+
 /* ───────────────────────────── parsing ───────────────────────────── */
 
 function splitFrontmatter(raw: string): { fm: string; body: string } {
@@ -122,6 +144,9 @@ function parseFrontmatter(fm: string): Record<string, FrontValue> {
     const m = line.match(/^([A-Za-z_][\w-]*):(.*)$/);
     if (!m) return bad(i, "unsupported syntax, expected `key: value`");
     const key = m[1] as string;
+    // Ignored, « Photos: [front.jpg] » would put every image of the folder online.
+    const known = KEYS.find((k) => k === key.toLowerCase());
+    if (known && known !== key) bad(i, `\`${key}\` must be written \`${known}\``);
     if (key in out) bad(i, `\`${key}\` is set twice`);
     const rest = stripComment(m[2] ?? "");
     const at = i++; // the lines below belong to this key, if any

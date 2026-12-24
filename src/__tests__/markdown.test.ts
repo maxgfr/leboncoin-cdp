@@ -268,6 +268,12 @@ describe("what the frontmatter cannot express is an error, never a value dropped
     expect(() => read(lines)).toThrow(/annonce\.md/);
   });
 
+  it("refuses a known key written in another case instead of ignoring it", () => {
+    expect(() => read(["Photos: [front.jpg]"])).toThrow(/`Photos`.*`photos`/);
+    expect(() => read(["PRICE: 650"])).toThrow(/`price`/);
+    expect(read(["title: x", "my_note: kept for me"]).title).toBe("x");
+  });
+
   it("keeps a value that merely looks like a list or a number as it was written", () => {
     expect(read(['title: "[Vends] vélo"', "zipcode: 01000"])).toMatchObject({ title: "[Vends] vélo", zipcode: "01000" });
     expect(read(["title: [Vends] vélo"]).title).toBe("[Vends] vélo");
